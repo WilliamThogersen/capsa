@@ -1,6 +1,7 @@
 mod control;
 mod forward;
 pub mod http;
+mod oauth;
 mod preview;
 pub mod probe;
 
@@ -74,7 +75,7 @@ fn handle(hub: &Hub, upstream: &forward::Upstream, request: &Incoming, stream: &
         return;
     }
     let started = Instant::now();
-    let call = match authorize(hub, request) {
+    let call = match authorize(hub, upstream, request) {
         Ok(call) => call,
         Err(refusal) => {
             log(hub, &refusal.call, None, Outcome::Denied, started, &refusal.message, "");
@@ -92,11 +93,23 @@ fn handle(hub: &Hub, upstream: &forward::Upstream, request: &Incoming, stream: &
 
 fn send(hub: &Hub, upstream: &forward::Upstream, request: &Incoming, call: &Call, stream: &mut TcpStream, started: Instant) {
     let Some(key) = &call.key else { return };
-    match upstream.send(key, request, &call.target) {
+    let credential = match upstream.credential(key) {
+        Ok(credential) => credential,
+        Err(e) => {
+            let message = redactor(key, "").text(&format!("{e:#}"));
+            log(hub, call, None, Outcome::Failed, started, &message, "");
+            let _ = http::write_error(stream, 502, &message);
+            return;
+        }
+    };
+    match upstream.send(key, &credential, request, &call.target) {
         Ok(response) => {
             let status = response.status().as_u16();
+            if status == 401 {
+                upstream.forget_credential(key);
+            }
             let mut capture = preview::Capture::default();
-            let relayed = relay(key, &request.method, response, stream, &mut capture);
+            let relayed = relay(key, &credential, &request.method, response, stream, &mut capture);
             let shown = capture.text();
             match relayed {
                 Ok(()) => log(hub, call, Some(status), Outcome::Sent, started, "", &shown),
@@ -104,11 +117,15 @@ fn send(hub: &Hub, upstream: &forward::Upstream, request: &Incoming, call: &Call
             }
         }
         Err(e) => {
-            let message = Redactor::new(&key.secret, &key.name).text(&format!("{e:#}"));
+            let message = redactor(key, &credential).text(&format!("{e:#}"));
             log(hub, call, None, Outcome::Failed, started, &message, "");
             let _ = http::write_error(stream, 502, &message);
         }
     }
+}
+
+fn redactor(key: &Key, credential: &str) -> Redactor {
+    Redactor::new(&[&key.secret, credential], &key.name)
 }
 
 fn host_allowed(host: Option<&str>, port: u16) -> bool {
@@ -153,18 +170,20 @@ fn token_of<'a>(request: &'a Incoming, key: Option<&Key>, query: Option<&'a str>
     in_place.or_else(|| request.headers.iter().find_map(|(_, value)| find_token(value)))
 }
 
-fn authorize(hub: &Hub, request: &Incoming) -> Result<Call, Box<Refusal>> {
+fn authorize(hub: &Hub, upstream: &forward::Upstream, request: &Incoming) -> Result<Call, Box<Refusal>> {
     let (name, target) = split_key(&request.target);
     let (path, query) = policy::split_target(&target);
     let vault = hub.vault();
     let key = vault.key(name).cloned();
+    let cached = key.as_ref().and_then(|k| upstream.cached_credential(k)).unwrap_or_default();
+    let hide = || key.as_ref().map(|k| redactor(k, &cached));
     let mut call = Call {
         key_name: name.to_string(),
         method: request.method.clone(),
         path: path.to_string(),
         target: target.clone(),
-        query: preview::text(key.as_ref(), query.unwrap_or_default()),
-        request: preview::body(key.as_ref(), &request.body),
+        query: preview::text(hide(), query.unwrap_or_default()),
+        request: preview::body(hide(), &request.body),
         ..Call::default()
     };
     let refuse = |status: u16, message: String, call: Call| Err(Box::new(Refusal { status, message, call }));
@@ -201,14 +220,14 @@ fn confirm(hub: &Hub, call: &Call) -> Result<(), &'static str> {
     }
 }
 
-fn relay(key: &Key, method: &str, response: ureq::http::Response<ureq::Body>, stream: &mut TcpStream, capture: &mut preview::Capture) -> Result<()> {
+fn relay(key: &Key, credential: &str, method: &str, response: ureq::http::Response<ureq::Body>, stream: &mut TcpStream, capture: &mut preview::Capture) -> Result<()> {
     let status = response.status().as_u16();
-    let mut redactor = Redactor::new(&key.secret, &key.name);
+    let mut headers_redactor = redactor(key, credential);
     let mut headers: Vec<(String, String)> = response
         .headers()
         .iter()
         .filter(|(name, _)| !forward::DROPPED_RESPONSE.contains(&name.as_str()))
-        .map(|(name, value)| (name.as_str().to_string(), redactor.text(&String::from_utf8_lossy(value.as_bytes()))))
+        .map(|(name, value)| (name.as_str().to_string(), headers_redactor.text(&String::from_utf8_lossy(value.as_bytes()))))
         .collect();
     let bodiless = method.eq_ignore_ascii_case("HEAD") || matches!(status, 100..=199 | 204 | 304);
     if bodiless {
@@ -218,7 +237,7 @@ fn relay(key: &Key, method: &str, response: ureq::http::Response<ureq::Body>, st
     headers.push(("Transfer-Encoding".into(), "chunked".into()));
     http::write_head(stream, status, &headers)?;
     let body = response.into_body().into_with_config().limit(MAX_RESPONSE).reader();
-    let mut reader = RedactingReader::new(body, Redactor::new(&key.secret, &key.name));
+    let mut reader = RedactingReader::new(body, redactor(key, credential));
     while let Some(chunk) = reader.next_chunk()? {
         capture.add(&chunk);
         http::write_chunk(stream, &chunk)?;
