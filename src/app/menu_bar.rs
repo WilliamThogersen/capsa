@@ -215,7 +215,20 @@ mod tests {
     }
 
     fn call(status: Option<u16>, outcome: Outcome) -> Entry {
-        Entry { at: 0, client: "c".into(), key: "github".into(), method: "GET".into(), path: "/user".into(), status, outcome, ms: 1, note: String::new() }
+        Entry {
+            at: 0,
+            client: "c".into(),
+            key: "github".into(),
+            method: "GET".into(),
+            path: "/user".into(),
+            status,
+            outcome,
+            ms: 1,
+            query: String::new(),
+            request: String::new(),
+            response: String::new(),
+            note: String::new(),
+        }
     }
 
     #[test]
