@@ -75,7 +75,7 @@ Build with Xcode's SDK (`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Develope
 | What | Where |
 |---|---|
 | Keys (with secrets) and clients (token hashes) | macOS Keychain, service `capsa`, account `vault` |
-| Key requests | `~/Library/Application Support/Capsa/requests.json` |
+| Key requests | macOS Keychain, item `capsa`, account `requests` |
 | Activity | `~/Library/Application Support/Capsa/activity.jsonl`, rotated at 2 MB |
 | Settings (`port`, default 7878) | `~/Library/Application Support/Capsa/settings.json` |
 

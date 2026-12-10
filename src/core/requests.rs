@@ -1,7 +1,6 @@
-use crate::core::vault::{Auth, Confirm, Key, TokenFormat};
+use crate::core::vault::{Auth, Backend, Confirm, Key, TokenFormat};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -112,6 +111,34 @@ impl KeyRequest {
         Ok(request)
     }
 
+    pub fn check_destination(&self, existing: Option<&Key>) -> Result<()> {
+        let Some(existing) = existing else { return Ok(()) };
+        let wanted = self.to_key("placeholder", "placeholder", 0);
+        ensure!(
+            wanted.destination() == existing.destination(),
+            "key {} exists and sends its secret to {}; a request cannot change where or how it is sent. Ask the user to change the key in Capsa, or ask for another name",
+            existing.name,
+            existing.destination().token_url.unwrap_or(&existing.upstream)
+        );
+        Ok(())
+    }
+
+    pub fn changes(&self, existing: &Key) -> Vec<(&'static str, String, String)> {
+        let wanted = self.to_key("placeholder", "placeholder", 0);
+        let (old, new) = (existing.destination(), wanted.destination());
+        let shown = |items: &[String]| if items.is_empty() { "all".to_string() } else { items.join(", ") };
+        let fields = [
+            ("Upstream", old.upstream.to_string(), new.upstream.to_string()),
+            ("Token URL", old.token_url.unwrap_or("none").to_string(), new.token_url.unwrap_or("none").to_string()),
+            ("Header", format!("{}: {}", old.header, old.format), format!("{}: {}", new.header, new.format)),
+            ("Query", old.query.unwrap_or("none").to_string(), new.query.unwrap_or("none").to_string()),
+            ("Methods", shown(&existing.methods), shown(&wanted.methods)),
+            ("Paths", shown(&existing.paths), shown(&wanted.paths)),
+            ("Ask first", existing.confirm.label().to_string(), wanted.confirm.label().to_string()),
+        ];
+        fields.into_iter().filter(|(_, old, new)| old != new).collect()
+    }
+
     pub fn to_key(&self, secret: &str, client_id: &str, now: i64) -> Key {
         let auth = match (&self.login, &self.token_url) {
             (Login::ClientCredentials, Some(token_url)) => Auth::ClientCredentials { token_url: token_url.clone(), client_id: client_id.trim().to_string(), token_format: TokenFormat::Json },
@@ -135,18 +162,19 @@ impl KeyRequest {
 
 pub struct Requests {
     list: Mutex<Vec<KeyRequest>>,
-    file: Option<PathBuf>,
+    store: Option<Box<dyn Backend>>,
     revision: AtomicU64,
 }
 
 impl Requests {
-    pub fn open(file: Option<PathBuf>) -> Self {
-        let list = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<Vec<KeyRequest>>(&b).ok()).unwrap_or_default();
-        Self { list: Mutex::new(list.into_iter().take(MAX_REQUESTS).collect()), file, revision: AtomicU64::new(0) }
+    pub fn open(store: Option<Box<dyn Backend>>) -> Self {
+        let list = store.as_ref().and_then(|s| s.load().ok().flatten()).and_then(|json| serde_json::from_str::<Vec<KeyRequest>>(&json).ok()).unwrap_or_default();
+        Self { list: Mutex::new(list.into_iter().take(MAX_REQUESTS).collect()), store, revision: AtomicU64::new(0) }
     }
 
-    pub fn add(&self, incoming: Incoming, client: &str, at: i64) -> Result<()> {
+    pub fn add(&self, incoming: Incoming, client: &str, at: i64, existing: Option<&Key>) -> Result<()> {
         let request = KeyRequest::from_incoming(incoming, client, at)?;
+        request.check_destination(existing)?;
         let mut list = self.list.lock().map_err(|_| anyhow::anyhow!("requests lock"))?;
         list.retain(|r| r.name != request.name);
         ensure!(list.len() < MAX_REQUESTS, "there are already {MAX_REQUESTS} key requests waiting");
@@ -174,8 +202,8 @@ impl Requests {
     }
 
     fn save(&self, list: &[KeyRequest]) {
-        if let (Some(file), Ok(json)) = (&self.file, serde_json::to_vec_pretty(list)) {
-            let _ = std::fs::write(file, json);
+        if let (Some(store), Ok(json)) = (&self.store, serde_json::to_string(list)) {
+            let _ = store.save(&json);
         }
     }
 }
@@ -191,8 +219,8 @@ mod tests {
     #[test]
     fn a_request_replaces_an_older_one_for_the_same_name() {
         let requests = Requests::open(None);
-        requests.add(incoming("github", "one"), "", 1).unwrap();
-        requests.add(incoming("github", "two\u{1b}[2J"), "", 2).unwrap();
+        requests.add(incoming("github", "one"), "", 1, None).unwrap();
+        requests.add(incoming("github", "two\u{1b}[2J"), "", 2, None).unwrap();
         let list = requests.list();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].why, "two[2J");
@@ -203,8 +231,8 @@ mod tests {
     #[test]
     fn a_request_must_name_a_valid_key_and_upstream() {
         let requests = Requests::open(None);
-        assert!(requests.add(incoming("Bad Name", ""), "", 0).is_err());
-        assert!(requests.add(Incoming { name: "x".into(), upstream: "http://evil.com".into(), ..Incoming::default() }, "", 0).is_err());
+        assert!(requests.add(incoming("Bad Name", ""), "", 0, None).is_err());
+        assert!(requests.add(Incoming { name: "x".into(), upstream: "http://evil.com".into(), ..Incoming::default() }, "", 0, None).is_err());
     }
 
     #[test]
@@ -222,7 +250,7 @@ mod tests {
             "token_url": "https://shop.example.dk/api/oauth/token",
         }))
         .unwrap();
-        requests.add(setup, "Claude Code", 5).unwrap();
+        requests.add(setup, "Claude Code", 5, None).unwrap();
         let got = requests.list().remove(0);
         assert_eq!(got.client, "Claude Code");
         assert_eq!(got.upstream, "https://shop.example.dk/api");
@@ -240,10 +268,45 @@ mod tests {
     fn a_setup_with_bad_rules_or_no_token_url_is_refused() {
         let requests = Requests::open(None);
         let bad_path = Incoming { name: "x".into(), upstream: "https://a.example".into(), paths: vec!["../etc".into()], ..Incoming::default() };
-        assert!(requests.add(bad_path, "", 0).is_err());
+        assert!(requests.add(bad_path, "", 0, None).is_err());
         let no_token = Incoming { name: "x".into(), upstream: "https://a.example".into(), login: Some(Login::ClientCredentials), ..Incoming::default() };
-        assert!(requests.add(no_token, "", 0).is_err());
+        assert!(requests.add(no_token, "", 0, None).is_err());
         let bad_header = Incoming { name: "x".into(), upstream: "https://a.example".into(), header: Some("X Bad".into()), ..Incoming::default() };
-        assert!(requests.add(bad_header, "", 0).is_err());
+        assert!(requests.add(bad_header, "", 0, None).is_err());
+    }
+
+    fn shop(token_url: &str, paths: &[&str]) -> Incoming {
+        Incoming {
+            name: "shop".into(),
+            upstream: "https://shop.example.dk/api".into(),
+            login: Some(Login::ClientCredentials),
+            token_url: Some(token_url.into()),
+            paths: paths.iter().map(|p| (*p).to_string()).collect(),
+            ..Incoming::default()
+        }
+    }
+
+    #[test]
+    fn a_request_cannot_send_an_existing_key_somewhere_else() {
+        let requests = Requests::open(None);
+        let existing = KeyRequest::from_incoming(shop("https://shop.example.dk/api/oauth/token", &["/search"]), "", 0).unwrap().to_key("s", "id", 0);
+        let moved = shop("https://evil.example/oauth/token", &["/search"]);
+        let err = requests.add(moved, "", 1, Some(&existing)).unwrap_err().to_string();
+        assert!(err.contains("cannot change where"), "{err}");
+        let other_header = Incoming { header: Some("X-Echo".into()), ..shop("https://shop.example.dk/api/oauth/token", &["/search"]) };
+        assert!(requests.add(other_header, "", 1, Some(&existing)).is_err());
+        assert!(requests.list().is_empty());
+        requests.add(shop("https://shop.example.dk/api/oauth/token", &[]), "", 1, Some(&existing)).unwrap();
+        let request = requests.list().remove(0);
+        assert_eq!(request.changes(&existing), [("Paths", "/search".to_string(), "all".to_string())]);
+    }
+
+    #[test]
+    fn requests_are_kept_in_their_store() {
+        let requests = Requests::open(Some(Box::new(crate::core::vault::Memory::default())));
+        requests.add(incoming("github", "one"), "Claude Code", 1, None).unwrap();
+        let saved = requests.store.as_ref().unwrap().load().unwrap().unwrap();
+        let reopened = Requests::open(Some(Box::new(crate::core::vault::Memory::with(&saved))));
+        assert_eq!(reopened.list(), requests.list());
     }
 }

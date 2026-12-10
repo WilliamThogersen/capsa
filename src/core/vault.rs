@@ -16,7 +16,6 @@ const MAX_RULES: usize = 50;
 const MAX_CLIENT_ID: usize = 512;
 const TOKEN_BYTES: usize = 20;
 const KEYCHAIN_SERVICE: &str = "capsa";
-const KEYCHAIN_ACCOUNT: &str = "vault";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -105,7 +104,24 @@ pub struct Key {
     pub created_at: i64,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Destination<'a> {
+    pub upstream: &'a str,
+    pub header: &'a str,
+    pub format: &'a str,
+    pub query: Option<&'a str>,
+    pub token_url: Option<&'a str>,
+}
+
 impl Key {
+    pub fn destination(&self) -> Destination<'_> {
+        let token_url = match &self.auth {
+            Auth::Static => None,
+            Auth::ClientCredentials { token_url, .. } => Some(token_url.as_str()),
+        };
+        Destination { upstream: &self.upstream, header: &self.header, format: &self.format, query: self.query.as_deref(), token_url }
+    }
+
     pub fn header_value(&self, credential: &str) -> String {
         self.format.replace("{}", credential)
     }
@@ -263,7 +279,7 @@ pub fn token_hash(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
         let _ = write!(out, "{b:02x}");
         out
@@ -288,27 +304,41 @@ pub trait Backend: Send + Sync {
     fn save(&self, json: &str) -> Result<()>;
 }
 
-pub struct Keychain;
+pub struct Keychain {
+    account: &'static str,
+}
+
+impl Keychain {
+    pub const VAULT: Keychain = Keychain { account: "vault" };
+    pub const REQUESTS: Keychain = Keychain { account: "requests" };
+}
 
 impl Backend for Keychain {
     fn load(&self) -> Result<Option<String>> {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)?;
+        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, self.account)?;
         match entry.get_password() {
             Ok(json) => Ok(Some(json)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(anyhow::Error::new(e).context("reading the Capsa vault from the Keychain")),
+            Err(e) => Err(anyhow::Error::new(e).context(format!("reading Capsa's {} from the Keychain", self.account))),
         }
     }
 
     fn save(&self, json: &str) -> Result<()> {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)?;
-        entry.set_password(json).context("saving the Capsa vault in the Keychain")
+        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, self.account)?;
+        entry.set_password(json).with_context(|| format!("saving Capsa's {} in the Keychain", self.account))
     }
 }
 
 #[cfg(test)]
 #[derive(Default)]
 pub struct Memory(Mutex<Option<String>>);
+
+#[cfg(test)]
+impl Memory {
+    pub fn with(json: &str) -> Self {
+        Self(Mutex::new(Some(json.to_string())))
+    }
+}
 
 #[cfg(test)]
 impl Backend for Memory {

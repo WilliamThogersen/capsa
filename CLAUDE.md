@@ -37,9 +37,16 @@ launching it.
   a streamed response is not delayed unless a secret could be split across chunks.
 - Upstream requests send `Accept-Encoding: identity`, so the body can be scanned for the secret. ureq's own
   `User-Agent` and `Accept-Encoding` are off, redirects are off, and proxy environment variables are ignored.
-- Everything that decides what may happen (keys, rules, client token hashes) is one Keychain item. Files in
-  Application Support hold only the activity log, key requests and the port, which a program could edit without
-  gaining anything.
+- Everything that decides what may happen (keys, rules, client token hashes) is one Keychain item. Key requests are
+  a second Keychain item (account `requests`): a request names the client that "Save and allow" gives the key to,
+  so a file would let any program pick that client. Files in Application Support hold only the activity log and the
+  settings, which a program could edit without gaining anything.
+- A key request cannot change where an existing key's secret goes (upstream, token URL, header, format, query): the
+  gateway refuses it, and saving checks again. Only the rules may differ, and the card shows each change old to new.
+- Redaction also looks for the secret JSON-escaped, hex, percent-encoded in upper and lower case, and inside longer
+  base64 at all three byte offsets (as in `Basic id:secret`). Encodings shorter than 8 characters are skipped, so a
+  short secret does not blank out ordinary text. Embedded in base64, a few bits of the first and last byte can stay
+  visible.
 - Requests with an `Origin` header are refused, so a web page cannot use the gateway. The `Host` header must be
   `127.0.0.1`, `localhost` or `[::1]` with Capsa's port, against DNS rebinding.
 - The client token is found in `Capsa-Token`, in the key's own header or query parameter, or in any header value that

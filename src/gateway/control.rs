@@ -69,7 +69,7 @@ fn ask_for_key(hub: &Hub, request: &Incoming, w: &mut impl Write) -> std::io::Re
     let name = incoming.name.clone();
     let token = request.header("capsa-token").or_else(|| request.header("authorization")).and_then(find_token);
     let client = token.and_then(|t| hub.vault().client_by_token(t).map(|c| c.name.clone())).unwrap_or_default();
-    match hub.requests.add(incoming, &client, now_ms()) {
+    match hub.add_request(incoming, &client, now_ms()) {
         Ok(()) => http::write_json(
             w,
             202,

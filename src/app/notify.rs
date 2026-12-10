@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn without_a_bundle_nothing_is_sent() {
-        let hub = Arc::new(Hub::new(crate::core::vault::Vault::default(), Box::new(crate::core::vault::Memory::default()), None, 1));
+        let hub = Arc::new(Hub::new(crate::core::vault::Vault::default(), Box::new(crate::core::vault::Memory::default()), crate::core::requests::Requests::open(None), None, 1));
         let mut notifier = Notifier::new(hub);
         notifier.update(&[ask(1)], true);
         assert!(!notifier.reaches_user(true));

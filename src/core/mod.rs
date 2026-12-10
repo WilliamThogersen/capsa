@@ -98,18 +98,18 @@ pub struct Hub {
 }
 
 impl Hub {
-    pub fn open(dir: &Path, backend: Box<dyn vault::Backend>, port: u16) -> Result<Self> {
+    pub fn open(dir: &Path, backend: Box<dyn vault::Backend>, requests: Box<dyn vault::Backend>, port: u16) -> Result<Self> {
         let loaded = vault::load(backend.as_ref())?;
-        Ok(Self::new(loaded, backend, Some(dir), port))
+        Ok(Self::new(loaded, backend, requests::Requests::open(Some(requests)), Some(dir), port))
     }
 
-    pub fn new(loaded: vault::Vault, backend: Box<dyn vault::Backend>, dir: Option<&Path>, port: u16) -> Self {
+    pub fn new(loaded: vault::Vault, backend: Box<dyn vault::Backend>, requests: requests::Requests, dir: Option<&Path>, port: u16) -> Self {
         Self {
             vault: RwLock::new(loaded),
             backend,
             activity: activity::Activity::open(dir.map(|d| d.join("activity.jsonl"))),
             approvals: approvals::Approvals::default(),
-            requests: requests::Requests::open(dir.map(|d| d.join("requests.json"))),
+            requests,
             port,
             revision: AtomicU64::new(0),
         }
@@ -132,6 +132,11 @@ impl Hub {
 
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Relaxed).wrapping_add(self.activity.revision()).wrapping_add(self.approvals.revision()).wrapping_add(self.requests.revision())
+    }
+
+    pub fn add_request(&self, incoming: requests::Incoming, client: &str, at: i64) -> Result<()> {
+        let existing = self.vault().key(&incoming.name).cloned();
+        self.requests.add(incoming, client, at, existing.as_ref())
     }
 
     pub fn base_url(&self, key: &str) -> String {
@@ -158,7 +163,7 @@ mod tests {
 
     #[test]
     fn a_failed_change_leaves_the_vault_alone() {
-        let hub = Hub::new(vault::Vault::default(), Box::new(vault::Memory::default()), None, 1);
+        let hub = Hub::new(vault::Vault::default(), Box::new(vault::Memory::default()), requests::Requests::open(None), None, 1);
         let before = hub.revision();
         assert!(hub.change(|v| v.add_client("", Vec::new(), 0)).is_err());
         assert!(hub.vault().clients.is_empty());

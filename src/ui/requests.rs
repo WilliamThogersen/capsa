@@ -1,6 +1,7 @@
 use crate::app::{CapsaApp, Section, Selected};
 use crate::core::now_ms;
 use crate::core::requests::{KeyRequest, Login};
+use crate::core::vault::Key;
 use crate::ui::detail::{actions, header, note, page, section};
 use crate::ui::{self, Palette, Tone};
 use anyhow::{Result, bail, ensure};
@@ -30,10 +31,24 @@ fn setup_panel(request: &KeyRequest, p: &Palette) -> Div {
         .child(ui::field("Ask first", request.ask_first.label(), p).border_b_0())
 }
 
+fn changes_panel(request: &KeyRequest, existing: &Key, p: &Palette) -> Div {
+    let changes = request.changes(existing);
+    let last = changes.len().saturating_sub(1);
+    let mut panel = ui::panel(p);
+    if changes.is_empty() {
+        return panel.child(ui::field("Setup", "the same as the current key", p).border_b_0());
+    }
+    for (ix, (label, old, new)) in changes.into_iter().enumerate() {
+        let row = ui::field(label, ui::mono(format!("{old}  \u{2192}  {new}")), p);
+        panel = panel.child(if ix == last { row.border_b_0() } else { row });
+    }
+    panel
+}
+
 impl CapsaApp {
     pub(crate) fn request_detail(&mut self, request: &KeyRequest, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Palette::of(cx.theme());
-        let exists = self.hub.vault().key(&request.name).is_some();
+        let existing = self.hub.vault().key(&request.name).cloned();
         let who = if request.client.is_empty() { "An agent".to_string() } else { request.client.clone() };
         let why = if request.why.is_empty() { "No reason given.".to_string() } else { format!("\u{201c}{}\u{201d}", request.why) };
         page()
@@ -43,7 +58,9 @@ impl CapsaApp {
             .child(self.request_actions(request, &p, cx))
             .child(section("Setup from the agent", setup_panel(request, &p), &p))
             .child(note("An agent wrote this setup. Check that the upstream is the API you expect before you paste a key.", &p))
-            .when(exists, |el| el.child(note("A key with this name exists. Saving replaces it.", &p).text_color(ui::bad())))
+            .when_some(existing, |el, existing| {
+                el.child(section("Changes to the current key", changes_panel(request, &existing, &p), &p)).child(note("A key with this name exists. Saving replaces it.", &p).text_color(ui::bad()))
+            })
     }
 
     fn secret_fields(&self, request: &KeyRequest, p: &Palette) -> impl IntoElement + use<> {
@@ -107,8 +124,10 @@ impl CapsaApp {
         ensure!(!secret.is_empty(), "paste the key first");
         let client_id = self.request_id.read(cx).value().trim().to_string();
         ensure!(request.login != Login::ClientCredentials || !client_id.is_empty(), "paste the client ID too");
+        let existing = self.hub.vault().key(name).cloned();
+        request.check_destination(existing.as_ref())?;
         let key = request.to_key(&secret, &client_id, now_ms());
-        let replacing = self.hub.vault().key(name).is_some().then(|| name.to_string());
+        let replacing = existing.map(|k| k.name);
         self.hub.change(|v| {
             v.put_key(key, replacing.as_deref())?;
             if v.clients.iter().any(|c| c.name == request.client) {

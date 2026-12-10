@@ -154,8 +154,8 @@ impl CapsaApp {
             }),
         );
         ui::panel(p)
-            .child(ui::field("Keys and clients", "macOS Keychain, item \u{201c}capsa\u{201d}", p))
-            .child(ui::field("Ledger and requests", h_flex().gap_2().items_center().child(ui::mono(self.dir.display().to_string()).flex_1().min_w_0()).child(show), p))
+            .child(ui::field("Keys, clients and requests", "macOS Keychain, item \u{201c}capsa\u{201d}", p))
+            .child(ui::field("Ledger and settings", h_flex().gap_2().items_center().child(ui::mono(self.dir.display().to_string()).flex_1().min_w_0()).child(show), p))
             .child(ui::field("Version", ui::mono(env!("CARGO_PKG_VERSION")), p).border_b_0())
     }
 

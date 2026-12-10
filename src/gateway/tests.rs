@@ -36,7 +36,7 @@ fn fake_upstream() -> u16 {
 
 fn hub_with(confirm: Confirm, paths: Vec<String>) -> (Arc<Hub>, String) {
     let upstream = fake_upstream();
-    let hub = Arc::new(Hub::new(Vault::default(), Box::new(Memory::default()), None, free_port()));
+    let hub = Arc::new(Hub::new(Vault::default(), Box::new(Memory::default()), crate::core::requests::Requests::open(None), None, free_port()));
     let key = Key {
         name: "demo".into(),
         upstream: format!("http://127.0.0.1:{upstream}"),
@@ -271,7 +271,7 @@ fn fake_token_endpoint(expires_in: u64, broken: bool) -> (u16, Arc<AtomicUsize>)
 fn oauth_hub(expires_in: u64, broken: bool) -> (Arc<Hub>, String, Arc<AtomicUsize>) {
     let api = fake_upstream();
     let (token_port, fetched) = fake_token_endpoint(expires_in, broken);
-    let hub = Arc::new(Hub::new(Vault::default(), Box::new(Memory::default()), None, free_port()));
+    let hub = Arc::new(Hub::new(Vault::default(), Box::new(Memory::default()), crate::core::requests::Requests::open(None), None, free_port()));
     let key = Key {
         name: "shop".into(),
         upstream: format!("http://127.0.0.1:{api}/api"),

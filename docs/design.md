@@ -78,14 +78,15 @@ outside this Mac and does nothing its keys do not allow, so it is fine for an ag
 
 Then the request goes to the upstream with the key added, without redirects, without proxy environment variables,
 with `Accept-Encoding: identity` so the response can be scanned. The secret is replaced with `[capsa:<key>]` in
-response headers and body, raw, base64 and URL-encoded, also when it is split across chunks of a streamed response.
+response headers and body, raw, JSON-escaped, hex, percent-encoded (upper and lower case) and base64 (also inside a
+longer base64 string, at any byte offset), also when it is split across chunks of a streamed response.
 
 ## Where things live
 
 | What | Where |
 |---|---|
 | Keys (with secrets) and clients (token hashes) | One macOS Keychain item, service `capsa`, account `vault` |
-| Key requests from agents | `~/Library/Application Support/Capsa/requests.json` |
+| Key requests from agents | A second Keychain item, service `capsa`, account `requests` |
 | Activity log | `~/Library/Application Support/Capsa/activity.jsonl`, rotated at 2 MB |
 | Settings (port) | `~/Library/Application Support/Capsa/settings.json` |
 
@@ -101,7 +102,9 @@ capsa request github --upstream https://api.github.com --why "List my open pull 
 ```
 
 The request shows up in the app under Requests. The user adds the key from there (the form is prefilled) or
-dismisses it. Nothing in a request is trusted: it only fills in a form a person reads.
+dismisses it. Nothing in a request is trusted: it only fills in a form a person reads. A request for a name that
+exists must send the secret to the same place (upstream, token URL, header, format, query); otherwise it is refused,
+and the card shows how its rules differ from the current key.
 
 ## Not in the first version
 

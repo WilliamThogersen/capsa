@@ -60,13 +60,65 @@ impl Redactor {
     }
 }
 
-fn encodings(secret: &str) -> [String; 4] {
-    [
-        secret.to_string(),
-        base64::engine::general_purpose::STANDARD.encode(secret),
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(secret),
-        percent_encoding::utf8_percent_encode(secret, percent_encoding::NON_ALPHANUMERIC).to_string(),
-    ]
+const MIN_DERIVED: usize = 8;
+const BASE64_ENGINES: [base64::engine::GeneralPurpose; 2] = [base64::engine::general_purpose::STANDARD_NO_PAD, base64::engine::general_purpose::URL_SAFE_NO_PAD];
+const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+
+fn encodings(secret: &str) -> Vec<String> {
+    let bytes = secret.as_bytes();
+    let json = serde_json::to_string(secret).unwrap_or_default();
+    let json = json.get(1..json.len().saturating_sub(1)).unwrap_or_default().to_string();
+    let percent = percent_encoding::utf8_percent_encode(secret, percent_encoding::NON_ALPHANUMERIC).to_string();
+    let component = percent_encoding::utf8_percent_encode(secret, COMPONENT).to_string();
+    let hex = crate::core::vault::hex(bytes);
+    let mut derived = vec![
+        json.replace('/', "\\/"),
+        json,
+        lower_escapes(&percent),
+        percent,
+        lower_escapes(&component),
+        component,
+        hex.to_ascii_uppercase(),
+        hex,
+        base64::engine::general_purpose::STANDARD.encode(bytes),
+        base64::engine::general_purpose::URL_SAFE.encode(bytes),
+    ];
+    for engine in &BASE64_ENGINES {
+        derived.extend((0..3).map(|offset| base64_core(engine, bytes, offset)));
+    }
+    derived.retain(|d| d.len() >= MIN_DERIVED);
+    derived.insert(0, secret.to_string());
+    derived
+}
+
+fn base64_core(engine: &base64::engine::GeneralPurpose, secret: &[u8], offset: usize) -> String {
+    let mut shifted = vec![0_u8; offset];
+    shifted.extend_from_slice(secret);
+    let encoded = engine.encode(&shifted);
+    let lead = match offset {
+        0 => 0,
+        1 => 2,
+        _ => 3,
+    };
+    let trail = usize::from(!shifted.len().is_multiple_of(3));
+    encoded.get(lead..encoded.len().saturating_sub(trail)).unwrap_or_default().to_string()
+}
+
+fn lower_escapes(encoded: &str) -> String {
+    let mut out = String::with_capacity(encoded.len());
+    let mut hex_left = 0;
+    for c in encoded.chars() {
+        if c == '%' {
+            hex_left = 2;
+            out.push(c);
+        } else if hex_left > 0 {
+            hex_left -= 1;
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -165,6 +217,43 @@ mod tests {
         assert!(!out.contains(&b64));
         assert!(!out.contains("sk%2Dlive"));
         assert_eq!(out.matches("[capsa:openai]").count(), 3);
+    }
+
+    #[test]
+    fn the_secret_is_replaced_inside_longer_base64_at_every_offset() {
+        let secret = "Zq7/sk+live.Ab_9-x";
+        for prefix in ["", "i", "id", "id:", "user:"] {
+            for engine in [base64::engine::general_purpose::STANDARD, base64::engine::general_purpose::URL_SAFE_NO_PAD] {
+                let encoded = engine.encode(format!("{prefix}{secret}!tail"));
+                let out = Redactor::new(&[secret], "k").text(&format!("Basic {encoded}"));
+                let left = out.replace("[capsa:k]", "").len() - "Basic ".len();
+                assert!(out.contains("[capsa:k]"), "prefix {prefix:?}: {out}");
+                assert!(left + secret.len() * 4 / 3 - 4 <= encoded.len(), "prefix {prefix:?}: {out}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_secret_is_replaced_when_escaped_or_hex_encoded() {
+        let secret = "Zq7/sk+live.Ab_9-x";
+        let hex = crate::core::vault::hex(secret.as_bytes());
+        let cases = [
+            "Zq7\\/sk+live.Ab_9-x".to_string(),
+            "Zq7%2fsk%2blive%2eAb%5f9%2dx".to_string(),
+            "Zq7%2Fsk%2Blive.Ab_9-x".to_string(),
+            "Zq7%2fsk%2blive.Ab_9-x".to_string(),
+            hex.clone(),
+            hex.to_ascii_uppercase(),
+        ];
+        for case in cases {
+            let out = Redactor::new(&[secret], "k").text(&format!("{{\"echo\":\"{case}\"}}"));
+            assert_eq!(out, "{\"echo\":\"[capsa:k]\"}", "{case}");
+        }
+    }
+
+    #[test]
+    fn short_secrets_get_no_derived_encodings() {
+        assert_eq!(encodings("abc"), ["abc"]);
     }
 
     #[test]
