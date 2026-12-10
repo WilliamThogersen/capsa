@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const KEPT_IN_MEMORY: usize = 500;
 const ROTATE_AT: u64 = 2 * 1024 * 1024;
+pub const PREVIEW_BYTES: usize = 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -28,6 +29,12 @@ pub struct Entry {
     pub outcome: Outcome,
     pub ms: u64,
     pub note: String,
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub request: String,
+    #[serde(default)]
+    pub response: String,
 }
 
 pub struct Activity {
@@ -62,6 +69,17 @@ impl Activity {
     }
 }
 
+pub fn preview(head: &[u8], more: bool, total: usize) -> String {
+    let cut = head.get(..PREVIEW_BYTES).unwrap_or(head);
+    let truncated = more || cut.len() < head.len();
+    let text = match std::str::from_utf8(cut) {
+        Ok(text) => text,
+        Err(e) if e.error_len().is_none() && truncated => cut.get(..e.valid_up_to()).and_then(|valid| std::str::from_utf8(valid).ok()).unwrap_or_default(),
+        Err(_) => return format!("(binary, {total} bytes)"),
+    };
+    if truncated { format!("{text}...") } else { text.to_string() }
+}
+
 fn append(file: &PathBuf, entry: &Entry) {
     if std::fs::metadata(file).is_ok_and(|m| m.len() > ROTATE_AT) {
         let _ = std::fs::rename(file, file.with_extension("1.jsonl"));
@@ -88,7 +106,37 @@ mod tests {
     use super::*;
 
     fn entry(n: i64) -> Entry {
-        Entry { at: n, client: "c".into(), key: "k".into(), method: "GET".into(), path: "/".into(), status: Some(200), outcome: Outcome::Sent, ms: 1, note: String::new() }
+        Entry {
+            at: n,
+            client: "c".into(),
+            key: "k".into(),
+            method: "GET".into(),
+            path: "/".into(),
+            status: Some(200),
+            outcome: Outcome::Sent,
+            ms: 1,
+            note: String::new(),
+            query: String::new(),
+            request: String::new(),
+            response: String::new(),
+        }
+    }
+
+    #[test]
+    fn previews_are_cut_on_a_char_boundary() {
+        assert_eq!(preview(b"hello", false, 5), "hello");
+        assert_eq!(preview(b"", false, 0), "");
+        let long = "a".repeat(PREVIEW_BYTES - 1) + "\u{e9}tail";
+        assert_eq!(preview(long.as_bytes(), false, long.len()), "a".repeat(PREVIEW_BYTES - 1) + "...");
+        assert_eq!(preview(b"abc", true, 10), "abc...");
+        assert_eq!(preview(&[0xff, 0xfe, 0], false, 3), "(binary, 3 bytes)");
+    }
+
+    #[test]
+    fn old_lines_without_previews_still_load() {
+        let line = r#"{"at":1,"client":"c","key":"k","method":"GET","path":"/","status":200,"outcome":"sent","ms":1,"note":""}"#;
+        let entry: Entry = serde_json::from_str(line).unwrap();
+        assert!(entry.request.is_empty() && entry.response.is_empty() && entry.query.is_empty());
     }
 
     #[test]

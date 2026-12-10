@@ -35,6 +35,7 @@ No `//`, `/* */` or `///` in Rust. Names carry the what; the why lives in `CLAUD
 | `gateway::http::read_request` reading the head | At most `MAX_HEAD` bytes, each turn reads at least one byte |
 | `gateway::http::read_chunked` | At most `MAX_BODY` bytes, each turn reads at least one line |
 | `core::redact::RedactingReader::next_chunk` | Ends at the end of the upstream body, capped at `MAX_RESPONSE`, and the upstream call has `TOTAL_TIMEOUT` |
+| `gateway::preview::hide_tokens` | Each turn drops at least the token prefix from what is left of a preview of at most 2 KB |
 | `app` poll loop | Ends when the window's view is gone |
 
 ## Caps on outside input (rule 3)
@@ -46,6 +47,7 @@ No `//`, `/* */` or `///` in Rust. Names carry the what; the why lives in `CLAUD
 | Response body | 4 GB, 30 minutes per call, 15 s to connect |
 | Connections at once | 64 |
 | Requests waiting for an answer | 20, each at most 2 minutes |
+| Notifications waiting for a click | 40 threads, each at most 2 minutes |
 | Keys, clients | 200 keys, 100 clients |
 | Key requests | 50, the reason cut to 500 characters |
 | Activity | 500 in memory, the file rotated at 2 MB |

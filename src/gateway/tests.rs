@@ -15,11 +15,14 @@ fn fake_upstream() -> u16 {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let request = http::read_request(&mut stream).unwrap();
+            let times = if request.target.contains("big") { 400 } else { 1 };
             let body = serde_json::json!({
                 "auth": request.header("authorization"),
                 "path": request.target,
                 "method": request.method,
                 "echo": format!("you sent {SECRET}"),
+                "body": String::from_utf8_lossy(&request.body),
+                "more": format!("{SECRET} ").repeat(times),
             });
             http::write_json(&mut stream, 200, &body).unwrap();
         }
@@ -156,4 +159,64 @@ fn the_cli_client_and_mcp_call_through_the_gateway() {
     assert!(text.starts_with("HTTP 200"), "{text}");
     assert!(text.contains("\"method\": \"POST\""), "{text}");
     assert!(!text.contains(SECRET));
+}
+
+#[test]
+fn a_probe_reaches_the_upstream_and_hides_the_key() {
+    let (hub, _) = hub_with(Confirm::Always, vec!["/nothing".into()]);
+    let key = hub.vault().key("demo").cloned().unwrap();
+    let probed = crate::gateway::probe::probe(&key);
+    assert_eq!(probed.status, Some(200));
+    assert_eq!(probed.path, "/");
+    assert!(probed.body.contains("Bearer [capsa:demo]"), "{}", probed.body);
+    assert!(!probed.body.contains(SECRET));
+    assert_eq!(probed.verdict(), "The key works.");
+}
+
+fn post(hub: &Hub, path: &str, token: &str, body: &str) -> String {
+    let head = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCapsa-Token: {token}\r\nContent-Length: {}\r\n\r\n{body}", hub.port, body.len());
+    raw(hub, &head)
+}
+
+#[test]
+fn the_response_preview_is_recorded_without_the_secret() {
+    let (hub, token) = hub_with(Confirm::Never, Vec::new());
+    let reply = post(&hub, "/demo/v1/run?q=1", &token, &format!("{{\"leak\":\"{SECRET}\"}}"));
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let entry = hub.activity.recent().into_iter().next().unwrap();
+    assert!(entry.response.contains("you sent [capsa:demo]"), "{}", entry.response);
+    assert!(entry.response.contains("\"path\": \"/v1/run?q=1\""), "{}", entry.response);
+    assert!(!entry.response.ends_with("..."));
+    assert_eq!(entry.request, "{\"leak\":\"[capsa:demo]\"}");
+    assert_eq!(entry.query, "q=1");
+    for text in [&entry.response, &entry.request, &entry.query] {
+        assert!(!text.contains(SECRET));
+        assert!(!text.contains(&token));
+    }
+}
+
+#[test]
+fn a_long_response_preview_is_cut_at_the_limit() {
+    let (hub, token) = hub_with(Confirm::Never, Vec::new());
+    let (status, body) = call(&hub, "GET", "/demo/big", Some(&token));
+    assert_eq!(status, 200);
+    assert!(body.len() > 2 * crate::core::activity::PREVIEW_BYTES);
+    let entry = hub.activity.recent().into_iter().next().unwrap();
+    let shown = entry.response.strip_suffix("...").unwrap();
+    assert!(shown.len() <= crate::core::activity::PREVIEW_BYTES);
+    assert!(shown.len() > crate::core::activity::PREVIEW_BYTES - 4);
+    assert!(body.starts_with(shown));
+    assert!(shown.contains("[capsa:demo]"));
+    assert!(!entry.response.contains(SECRET));
+}
+
+#[test]
+fn a_refused_call_keeps_the_request_and_no_response() {
+    let (hub, _) = hub_with(Confirm::Never, Vec::new());
+    let reply = post(&hub, "/demo/v1/run", "capsa_0000", &format!("secret {SECRET}"));
+    assert!(reply.starts_with("HTTP/1.1 401"), "{reply}");
+    let entry = hub.activity.recent().into_iter().next().unwrap();
+    assert_eq!(entry.outcome, Outcome::Denied);
+    assert_eq!(entry.request, "secret [capsa:demo]");
+    assert!(entry.response.is_empty());
 }

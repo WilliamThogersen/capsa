@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod approvals;
 pub mod policy;
+pub mod presets;
 pub mod redact;
 pub mod requests;
 pub mod vault;
@@ -20,6 +21,8 @@ pub struct Settings {
     pub port: u16,
     #[serde(default)]
     pub appearance: Appearance,
+    #[serde(default = "default_notifications")]
+    pub notifications: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,9 +50,13 @@ fn default_port() -> u16 {
     DEFAULT_PORT
 }
 
+fn default_notifications() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        Self { port: DEFAULT_PORT, appearance: Appearance::default() }
+        Self { port: DEFAULT_PORT, appearance: Appearance::default(), notifications: true }
     }
 }
 
@@ -141,11 +148,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("capsa-settings-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(Settings::load(&dir).appearance, Appearance::Light);
-        let settings = Settings { port: 9000, appearance: Appearance::Dark };
+        let settings = Settings { port: 9000, appearance: Appearance::Dark, notifications: false };
         settings.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), settings);
         std::fs::write(dir.join("settings.json"), "{\"port\": 8000}").unwrap();
-        assert_eq!(Settings::load(&dir), Settings { port: 8000, appearance: Appearance::Light });
+        assert_eq!(Settings::load(&dir), Settings { port: 8000, appearance: Appearance::Light, notifications: true });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

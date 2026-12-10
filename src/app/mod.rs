@@ -1,13 +1,14 @@
 mod assets;
 pub mod login;
 mod menu_bar;
+mod notify;
 
 use crate::connect::{self, Target};
 use crate::core::activity::Entry;
 use crate::core::{Appearance, Hub, Settings};
 use crate::ui;
 use crate::ui::keys::KeyForm;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -51,16 +52,20 @@ pub struct CapsaApp {
     pub settings: Settings,
     pub port_input: Entity<InputState>,
     pub login: bool,
+    pub testing: Option<ui::guide::Testing>,
     pub offset: time::UtcOffset,
     pub gateway_error: Option<String>,
     pub notice: Option<String>,
     pub key_form: KeyForm,
     pub client_name: Entity<InputState>,
+    pub call_search: Entity<InputState>,
+    pub call_key: Option<String>,
     pub new_token: Option<(String, String)>,
     pub armed: Option<String>,
     seen: u64,
     seen_waiting: usize,
     menu_bar: Option<menu_bar::MenuBar>,
+    notifier: notify::Notifier,
     appearance: Option<Subscription>,
 }
 
@@ -101,7 +106,15 @@ pub fn run(start: Start) {
 impl CapsaApp {
     fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let port = start.settings.port.to_string();
+        let call_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search calls"));
+        cx.subscribe_in(&call_search, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
+            notifier: notify::Notifier::new(Arc::clone(&start.hub)),
             hub: start.hub,
             section: Section::Keys,
             selected: None,
@@ -110,11 +123,14 @@ impl CapsaApp {
             settings: start.settings,
             port_input: cx.new(|cx| InputState::new(window, cx).default_value(port)),
             login: login::enabled(),
+            testing: None,
             offset: start.offset,
             gateway_error: start.gateway_error,
             notice: None,
             key_form: KeyForm::new(window, cx),
             client_name: cx.new(|cx| InputState::new(window, cx).placeholder("Claude Code")),
+            call_search,
+            call_key: None,
             new_token: None,
             armed: None,
             seen: u64::MAX,
@@ -148,15 +164,17 @@ impl CapsaApp {
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let clicks = self.menu_bar.as_ref().map_or_else(Vec::new, menu_bar::MenuBar::clicks);
-        for click in clicks {
+        for click in menu_bar::clicks() {
             match click {
                 menu_bar::Click::Open => Self::bring_forward(window, cx),
                 menu_bar::Click::Quit => cx.quit(),
+                menu_bar::Click::Answer(id, allow) => self.hub.approvals.answer(id, allow),
             }
         }
-        let waiting = self.hub.approvals.waiting().len();
-        if waiting > self.seen_waiting {
+        let asks = self.hub.approvals.waiting();
+        self.notifier.update(&asks, self.settings.notifications);
+        let waiting = asks.len();
+        if waiting > self.seen_waiting && !self.notifier.reaches_user(self.settings.notifications) {
             Self::bring_forward(window, cx);
         }
         self.seen_waiting = waiting;
@@ -164,7 +182,7 @@ impl CapsaApp {
             cx.notify();
         }
         if let Some(bar) = self.menu_bar.as_mut() {
-            bar.show(waiting, self.hub.requests.list().len());
+            bar.show(&self.hub);
         }
         let revision = self.hub.revision();
         if revision != self.seen {

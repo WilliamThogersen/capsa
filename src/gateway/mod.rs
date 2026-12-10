@@ -1,6 +1,8 @@
 mod control;
 mod forward;
 pub mod http;
+mod preview;
+pub mod probe;
 
 use crate::core::activity::{Entry, Outcome};
 use crate::core::approvals::{self, Answer};
@@ -75,13 +77,13 @@ fn handle(hub: &Hub, upstream: &forward::Upstream, request: &Incoming, stream: &
     let call = match authorize(hub, request) {
         Ok(call) => call,
         Err(refusal) => {
-            log(hub, &refusal.call, None, Outcome::Denied, started, &refusal.message);
+            log(hub, &refusal.call, None, Outcome::Denied, started, &refusal.message, "");
             let _ = http::write_error(stream, refusal.status, &refusal.message);
             return;
         }
     };
     if let Err(message) = confirm(hub, &call) {
-        log(hub, &call, None, Outcome::Denied, started, message);
+        log(hub, &call, None, Outcome::Denied, started, message, "");
         let _ = http::write_error(stream, 403, message);
         return;
     }
@@ -93,14 +95,17 @@ fn send(hub: &Hub, upstream: &forward::Upstream, request: &Incoming, call: &Call
     match upstream.send(key, request, &call.target) {
         Ok(response) => {
             let status = response.status().as_u16();
-            match relay(key, &request.method, response, stream) {
-                Ok(()) => log(hub, call, Some(status), Outcome::Sent, started, ""),
-                Err(e) => log(hub, call, Some(status), Outcome::Failed, started, &format!("{e:#}")),
+            let mut capture = preview::Capture::default();
+            let relayed = relay(key, &request.method, response, stream, &mut capture);
+            let shown = capture.text();
+            match relayed {
+                Ok(()) => log(hub, call, Some(status), Outcome::Sent, started, "", &shown),
+                Err(e) => log(hub, call, Some(status), Outcome::Failed, started, &format!("{e:#}"), &shown),
             }
         }
         Err(e) => {
             let message = Redactor::new(&key.secret, &key.name).text(&format!("{e:#}"));
-            log(hub, call, None, Outcome::Failed, started, &message);
+            log(hub, call, None, Outcome::Failed, started, &message, "");
             let _ = http::write_error(stream, 502, &message);
         }
     }
@@ -119,6 +124,8 @@ pub struct Call {
     method: String,
     path: String,
     target: String,
+    query: String,
+    request: String,
 }
 
 struct Refusal {
@@ -151,7 +158,15 @@ fn authorize(hub: &Hub, request: &Incoming) -> Result<Call, Box<Refusal>> {
     let (path, query) = policy::split_target(&target);
     let vault = hub.vault();
     let key = vault.key(name).cloned();
-    let mut call = Call { key_name: name.to_string(), method: request.method.clone(), path: path.to_string(), target: target.clone(), ..Call::default() };
+    let mut call = Call {
+        key_name: name.to_string(),
+        method: request.method.clone(),
+        path: path.to_string(),
+        target: target.clone(),
+        query: preview::text(key.as_ref(), query.unwrap_or_default()),
+        request: preview::body(key.as_ref(), &request.body),
+        ..Call::default()
+    };
     let refuse = |status: u16, message: String, call: Call| Err(Box::new(Refusal { status, message, call }));
     let Some(token) = token_of(request, key.as_ref(), query) else {
         return refuse(401, "no client token; send it in the Capsa-Token header".into(), call);
@@ -186,7 +201,7 @@ fn confirm(hub: &Hub, call: &Call) -> Result<(), &'static str> {
     }
 }
 
-fn relay(key: &Key, method: &str, response: ureq::http::Response<ureq::Body>, stream: &mut TcpStream) -> Result<()> {
+fn relay(key: &Key, method: &str, response: ureq::http::Response<ureq::Body>, stream: &mut TcpStream, capture: &mut preview::Capture) -> Result<()> {
     let status = response.status().as_u16();
     let mut redactor = Redactor::new(&key.secret, &key.name);
     let mut headers: Vec<(String, String)> = response
@@ -205,13 +220,14 @@ fn relay(key: &Key, method: &str, response: ureq::http::Response<ureq::Body>, st
     let body = response.into_body().into_with_config().limit(MAX_RESPONSE).reader();
     let mut reader = RedactingReader::new(body, Redactor::new(&key.secret, &key.name));
     while let Some(chunk) = reader.next_chunk()? {
+        capture.add(&chunk);
         http::write_chunk(stream, &chunk)?;
     }
     http::write_last_chunk(stream)?;
     Ok(())
 }
 
-fn log(hub: &Hub, call: &Call, status: Option<u16>, outcome: Outcome, started: Instant, note: &str) {
+fn log(hub: &Hub, call: &Call, status: Option<u16>, outcome: Outcome, started: Instant, note: &str, response: &str) {
     hub.activity.push(Entry {
         at: now_ms(),
         client: call.client.clone(),
@@ -222,6 +238,9 @@ fn log(hub: &Hub, call: &Call, status: Option<u16>, outcome: Outcome, started: I
         outcome,
         ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         note: note.chars().take(300).collect(),
+        query: call.query.clone(),
+        request: call.request.clone(),
+        response: response.to_string(),
     });
 }
 
