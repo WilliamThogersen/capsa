@@ -1,6 +1,6 @@
 use crate::app::{CapsaApp, Selected};
-use crate::core::presets::{self, Preset};
-use crate::core::vault::{Confirm, Key};
+use crate::core::presets::{self, Preset, PresetAuth};
+use crate::core::vault::{Auth, Confirm, Key, TokenFormat};
 use crate::core::{now_ms, requests::KeyRequest};
 use crate::ui::detail::{actions, header, note, page, section};
 use crate::ui::{self, Palette, Tone, guide};
@@ -10,6 +10,12 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OauthSource {
+    FromUpstream,
+    Fixed(String),
+}
+
 pub struct KeyForm {
     pub open: bool,
     pub editing: Option<String>,
@@ -17,6 +23,8 @@ pub struct KeyForm {
     pub error: Option<String>,
     pub preset: Option<&'static Preset>,
     pub advanced: bool,
+    pub oauth: Option<OauthSource>,
+    client_id: Entity<InputState>,
     name: Entity<InputState>,
     upstream: Entity<InputState>,
     secret: Entity<InputState>,
@@ -44,6 +52,8 @@ impl KeyForm {
             error: None,
             preset: None,
             advanced: false,
+            oauth: None,
+            client_id: input(window, cx, "Client or access key ID"),
             name: input(window, cx, "github"),
             upstream: input(window, cx, "https://api.github.com"),
             secret: cx.new(|cx| InputState::new(window, cx).placeholder("Paste the key").masked(true)),
@@ -56,36 +66,43 @@ impl KeyForm {
     }
 
     pub fn fill(&mut self, key: Option<&Key>, request: Option<&KeyRequest>, window: &mut Window, cx: &mut Context<CapsaApp>) {
-        let name = key.map(|k| k.name.clone()).or_else(|| request.map(|r| r.name.clone())).unwrap_or_default();
-        let upstream = key.map(|k| k.upstream.clone()).or_else(|| request.map(|r| r.upstream.clone())).unwrap_or_default();
+        let asked = request.map(|r| r.to_key("", "", 0));
+        let source = key.or(asked.as_ref());
         let values = [
-            (&self.name, name),
-            (&self.upstream, upstream),
+            (&self.name, source.map_or_default(|k| k.name.clone())),
+            (&self.upstream, source.map_or_default(|k| k.upstream.clone())),
             (&self.secret, String::new()),
-            (&self.header, key.map_or_else(|| "Authorization".to_string(), |k| k.header.clone())),
-            (&self.format, key.map_or_else(|| "Bearer {}".to_string(), |k| k.format.clone())),
-            (&self.query, key.and_then(|k| k.query.clone()).unwrap_or_default()),
-            (&self.methods, key.map_or_default(|k| k.methods.join(", "))),
-            (&self.paths, key.map_or_default(|k| k.paths.join(", "))),
+            (&self.header, source.map_or_else(|| "Authorization".to_string(), |k| k.header.clone())),
+            (&self.format, source.map_or_else(|| "Bearer {}".to_string(), |k| k.format.clone())),
+            (&self.query, source.and_then(|k| k.query.clone()).unwrap_or_default()),
+            (&self.methods, source.map_or_default(|k| k.methods.join(", "))),
+            (&self.paths, source.map_or_default(|k| k.paths.join(", "))),
         ];
         for (state, value) in values {
             state.update(cx, |s, cx| s.set_value(value, window, cx));
         }
-        self.confirm = key.map_or(Confirm::Never, |k| k.confirm);
+        let (oauth, client_id) = match source.map(|k| &k.auth) {
+            Some(Auth::ClientCredentials { token_url, client_id, .. }) => (Some(OauthSource::Fixed(token_url.clone())), client_id.clone()),
+            _ => (None, String::new()),
+        };
+        self.oauth = oauth;
+        self.client_id.update(cx, |s, cx| s.set_value(client_id, window, cx));
+        self.confirm = source.map_or(Confirm::Never, |k| k.confirm);
         self.editing = key.map(|k| k.name.clone());
         self.error = None;
         self.open = true;
         self.preset = key.and_then(|k| presets::for_upstream(&k.upstream)).or_else(|| request.and_then(|r| presets::for_upstream(&r.upstream)));
-        self.advanced = key.is_some() || (request.is_some() && self.preset.is_none());
-        if key.is_none()
+        self.advanced = key.is_some() || request.is_some();
+        if source.is_none()
             && let Some(preset) = self.preset
         {
-            self.set_preset_fields(preset, request.is_none(), window, cx);
+            self.set_preset_fields(preset, true, window, cx);
         }
     }
 
     pub fn apply_preset(&mut self, preset: &'static Preset, window: &mut Window, cx: &mut Context<CapsaApp>) {
         self.preset = Some(preset);
+        self.oauth = (preset.auth == PresetAuth::ClientCredentials).then_some(OauthSource::FromUpstream);
         self.advanced = false;
         self.set_preset_fields(preset, true, window, cx);
     }
@@ -102,6 +119,7 @@ impl KeyForm {
 
     pub fn clear_preset(&mut self, window: &mut Window, cx: &mut Context<CapsaApp>) {
         self.preset = None;
+        self.oauth = None;
         self.advanced = true;
         let values = [(&self.name, ""), (&self.upstream, ""), (&self.header, "Authorization"), (&self.format, "Bearer {}"), (&self.query, "")];
         for (state, value) in values {
@@ -115,9 +133,22 @@ impl KeyForm {
         let secret = if typed_secret.is_empty() { old.map_or_default(|k| k.secret.clone()) } else { typed_secret };
         ensure!(!secret.is_empty(), "paste the key itself under Secret");
         let query = value(&self.query);
+        let upstream = value(&self.upstream).trim_end_matches('/').to_string();
+        let auth = match &self.oauth {
+            None => Auth::Static,
+            Some(source) => {
+                let client_id = value(&self.client_id);
+                ensure!(!client_id.is_empty(), "paste the client ID too");
+                let token_url = match source {
+                    OauthSource::FromUpstream => presets::token_url_for(&upstream),
+                    OauthSource::Fixed(url) => url.clone(),
+                };
+                Auth::ClientCredentials { token_url, client_id, token_format: TokenFormat::Json }
+            }
+        };
         Ok(Key {
             name: value(&self.name),
-            upstream: value(&self.upstream).trim_end_matches('/').to_string(),
+            upstream,
             secret,
             header: value(&self.header),
             format: value(&self.format),
@@ -125,6 +156,7 @@ impl KeyForm {
             methods: list(&value(&self.methods), true),
             paths: list(&value(&self.paths), false),
             confirm: self.confirm,
+            auth,
             created_at: old.map_or_else(now_ms, |k| k.created_at),
         })
     }
@@ -172,7 +204,11 @@ impl CapsaApp {
     fn key_fields(&self, key: &Key, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let base = self.hub.base_url(&key.name);
         let copy = base.clone();
-        let sent_as = key.query.as_ref().map_or_else(|| format!("{}: {}", key.header, key.format.replace("{}", "key")), |q| format!("query parameter {q}"));
+        let sent_as = match (&key.auth, &key.query) {
+            (Auth::ClientCredentials { client_id, .. }, _) => format!("{}: {} (OAuth token for {client_id})", key.header, key.format.replace("{}", "token")),
+            (Auth::Static, Some(q)) => format!("query parameter {q}"),
+            (Auth::Static, None) => format!("{}: {}", key.header, key.format.replace("{}", "key")),
+        };
         let methods = if key.methods.is_empty() { "all".to_string() } else { key.methods.join(", ") };
         let paths = if key.paths.is_empty() { "all".to_string() } else { key.paths.join(", ") };
         let confirm: Vec<_> = Confirm::ALL.iter().map(|&c| Self::confirm_segment(&key.name, c, key.confirm == c, p, cx)).collect();
@@ -323,9 +359,12 @@ impl CapsaApp {
             ui::field("Sent as", h_flex().gap_2().items_center().child(ui::mono(format!("{}: {}", preset.header, preset.format.replace("{}", "key")))).child(change), p)
         });
         let advanced = form.advanced || form.preset.is_none();
+        let oauth = form.oauth.is_some();
         ui::panel(p)
             .child(ui::field("Name", Input::new(&form.name).small(), p))
-            .child(ui::field("Secret", v_flex().gap_1().child(Input::new(&form.secret).small()).child(note(hint, p)), p))
+            .when(oauth && !advanced, |el| el.child(ui::field("API URL", Input::new(&form.upstream).small(), p)))
+            .when(oauth, |el| el.child(ui::field("Client ID", Input::new(&form.client_id).small(), p)))
+            .child(ui::field(if oauth { "Client secret" } else { "Secret" }, v_flex().gap_1().child(Input::new(&form.secret).small()).child(note(hint, p)), p))
             .children(sent_as)
             .when(advanced, |el| {
                 el.child(ui::field("Upstream", Input::new(&form.upstream).small(), p))

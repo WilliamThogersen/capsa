@@ -17,8 +17,10 @@ const HELP: &str = "capsa: a local key gateway. Run `capsa` without arguments to
                                    CAPSA_<KEY>_URL, CAPSA_TOKEN)
   capsa mcp                        serve Capsa as an MCP server on stdin and stdout
   capsa keys                       the keys this client may use
-  capsa request <name> --upstream <url> --why <text>
-                                   ask the user to add a key; it shows up in the app
+  capsa request <name> --upstream <url> --why <text> [--header H] [--format \"Bearer {}\"] [--query P]
+                [--methods GET,POST] [--paths /a,/b] [--ask never|writes|always] [--where <text>]
+                [--login key|client_credentials --token-url <url>]
+                                   set up a key; the user only pastes it and allows it in the app
   capsa status                     is the gateway running, and on which port
   capsa version
 
@@ -45,14 +47,24 @@ pub fn run(args: &[String], port: u16) -> Result<Output> {
             mcp::serve(&gateway)?;
             return Ok(Output::Code(ExitCode::SUCCESS));
         }
-        ["request", name, rest @ ..] => {
-            let upstream = flag(rest, "--upstream").context("--upstream <url> is required, like https://api.github.com")?;
-            gateway.request_key(name, upstream, flag(rest, "--why").unwrap_or_default())?
-        }
+        ["request", name, rest @ ..] => gateway.request_key(&request_setup(name, rest)?)?,
         ["version" | "--version" | "-V"] => json!({ "capsa": env!("CARGO_PKG_VERSION") }),
         _ => bail!("unknown command; run `capsa help`"),
     };
     Ok(Output::Json(json))
+}
+
+fn request_setup(name: &str, rest: &[&str]) -> Result<Value> {
+    let upstream = flag(rest, "--upstream").context("--upstream <url> is required, like https://api.github.com")?;
+    let list = |name: &str| flag(rest, name).map_or_default(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>());
+    let mut setup = json!({ "name": name, "upstream": upstream, "why": flag(rest, "--why").unwrap_or_default(), "methods": list("--methods"), "paths": list("--paths") });
+    let optional = [("--header", "header"), ("--format", "format"), ("--query", "query"), ("--ask", "ask_first"), ("--where", "where_to_find"), ("--login", "login"), ("--token-url", "token_url")];
+    for (option, field) in optional {
+        if let (Some(value), Some(map)) = (flag(rest, option), setup.as_object_mut()) {
+            map.insert(field.to_string(), json!(value));
+        }
+    }
+    Ok(setup)
 }
 
 fn flag<'a>(rest: &[&'a str], name: &str) -> Option<&'a str> {
