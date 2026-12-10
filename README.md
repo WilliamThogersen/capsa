@@ -13,33 +13,40 @@ Rust with [GPUI](https://www.gpui.rs) through [gpui-kit](https://gpui-kit.com), 
   it. Capsa keeps only a hash of the token.
 - **Ask me first**: a request that needs your answer waits, and Capsa comes to the front with Allow and Deny. No answer
   in 2 minutes is a no.
-- **Activity**: every call, refused or sent, with client, key, method, path, status and time. Never the key.
+- **Ledger**: every call, refused or sent, with client, key, method, path, status and time. Never the key.
 - **Requests**: an agent that needs an API you have no key for runs `capsa request`, and it shows up here with the
   form filled in.
 
-## Calling an API through Capsa
+## Using Capsa
+
+**Agents** get Capsa as an MCP server. Under Connected apps in the sidebar, Connect next to Claude Code (or Claude Desktop, Cursor) makes a client
+for it and writes the MCP config. The agent then has three tools: `list_keys`, `call` and `request_key`.
+
+**Programs and SDKs** start through `capsa run`, which sets the variables their SDK reads:
 
 ```sh
-curl -H "Capsa-Token: $CAPSA_TOKEN" http://127.0.0.1:7878/github/user
+capsa run -- python summarize.py      # ANTHROPIC_BASE_URL, ANTHROPIC_API_KEY, OPENAI_BASE_URL, CAPSA_<KEY>_URL, ...
 ```
 
-The first path segment is the key name; the rest goes to the key's upstream. SDKs only need two settings:
+**The terminal** uses `capsa call`, JSON in and JSON out:
 
-```python
-Anthropic(base_url="http://127.0.0.1:7878/anthropic", api_key=os.environ["CAPSA_TOKEN"])
+```sh
+capsa call github /user
+capsa call github /repos/acme/shop/issues -X POST -d @issue.json
 ```
 
-Capsa finds the client token where the SDK puts its API key and swaps it for the real one. The Connect page in the
-app has a block to paste into `CLAUDE.md` so agents use Capsa.
+`capsa call`, `run`, `keys` and `mcp` need `CAPSA_TOKEN`, the token of a client made in the app. Under the hood every
+call is `http://127.0.0.1:7878/<key>/<path>` with that token; Capsa swaps it for the real key.
 
 ## Command line
 
 ```sh
 capsa                                          # open the app (gateway, window and menu bar)
-capsa status                                   # is the gateway running, and on which port
-capsa keys                                     # the keys this client may use (reads CAPSA_TOKEN)
+capsa call <key> <path> [-X M] [-d JSON|@file|@-] [-H "Name: value"]
+capsa run [--only a,b] -- <command> [args]
+capsa mcp                                      # MCP server on stdin and stdout
+capsa keys | status | version
 capsa request <name> --upstream <url> --why <text>
-capsa version
 ```
 
 Output is JSON on stdout; errors are `{"error": "..."}` on stderr with exit code 1.

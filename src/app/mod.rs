@@ -1,7 +1,9 @@
 mod assets;
 mod menu_bar;
 
+use crate::connect::{self, Target};
 use crate::core::Hub;
+use crate::core::activity::Entry;
 use crate::ui;
 use crate::ui::keys::KeyForm;
 use gpui_kit::component::input::InputState;
@@ -19,17 +21,29 @@ actions!(capsa, [Quit]);
 const POLL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Page {
-    Activity,
+pub enum Section {
     Keys,
+    Ledger,
+    Waiting,
+    Refused,
     Clients,
     Requests,
-    Connect,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Selected {
+    Key(String),
+    Call(Box<Entry>),
+    Client(String),
+    Request(String),
+    NewClient,
 }
 
 pub struct CapsaApp {
     pub hub: Arc<Hub>,
-    pub page: Page,
+    pub section: Section,
+    pub selected: Option<Selected>,
+    pub connected: Vec<Target>,
     pub offset: time::UtcOffset,
     pub gateway_error: Option<String>,
     pub notice: Option<String>,
@@ -73,7 +87,9 @@ impl CapsaApp {
     fn new(hub: Arc<Hub>, gateway_error: Option<String>, offset: time::UtcOffset, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             hub,
-            page: Page::Activity,
+            section: Section::Keys,
+            selected: None,
+            connected: Vec::new(),
             offset,
             gateway_error,
             notice: None,
@@ -89,6 +105,7 @@ impl CapsaApp {
     }
 
     fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_connected();
         self.appearance = Some(cx.observe_window_appearance(window, |_, window, cx| Theme::sync_system_appearance(Some(window), cx)));
         match menu_bar::MenuBar::new() {
             Ok(bar) => self.menu_bar = Some(bar),
@@ -122,6 +139,9 @@ impl CapsaApp {
             Self::bring_forward(window, cx);
         }
         self.seen_waiting = waiting;
+        if waiting > 0 {
+            cx.notify();
+        }
         if let Some(bar) = self.menu_bar.as_mut() {
             bar.show(waiting, self.hub.requests.list().len());
         }
@@ -138,45 +158,56 @@ impl CapsaApp {
         cx.notify();
     }
 
-    pub fn go(&mut self, page: Page, cx: &mut Context<Self>) {
-        self.page = page;
+    pub fn go(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        self.selected = None;
+        self.key_form.open = false;
         self.armed = None;
         cx.notify();
+    }
+
+    pub fn select(&mut self, selected: Selected, cx: &mut Context<Self>) {
+        self.selected = Some(selected);
+        self.key_form.open = false;
+        self.armed = None;
+        cx.notify();
+    }
+
+    pub fn refresh_connected(&mut self) {
+        self.connected = Target::ALL.into_iter().filter(|&t| connect::is_connected(t)).collect();
     }
 
     pub fn flash(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
         self.notice = result.err().map(|e| format!("{e:#}"));
         cx.notify();
     }
-
-    fn render_page(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        match self.page {
-            Page::Activity => self.render_activity(cx).into_any_element(),
-            Page::Keys => self.render_keys(cx).into_any_element(),
-            Page::Clients => self.render_clients(cx).into_any_element(),
-            Page::Requests => self.render_requests(cx).into_any_element(),
-            Page::Connect => self.render_connect(cx).into_any_element(),
-        }
-    }
 }
 
 impl Render for CapsaApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let content = v_flex()
+        let p = ui::Palette::of(&theme);
+        let notice = self.notice.clone();
+        let detail = v_flex()
             .flex_1()
             .min_w_0()
-            .h_full()
-            .child(ui::drag_region("drag-detail").h(px(ui::TITLEBAR_H)).w_full().flex_shrink_0())
-            .child(div().id("page").flex_1().min_h_0().overflow_y_scroll().child(self.render_page(cx)));
-        let notice = self.notice.clone();
+            .my(px(8.))
+            .mr(px(8.))
+            .rounded_r(px(14.))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.detail)
+            .overflow_hidden()
+            .child(ui::drag_region("drag-detail").h(px(14.)).w_full().flex_shrink_0())
+            .child(self.render_approvals(cx))
+            .child(div().id("detail").flex_1().min_h_0().overflow_y_scroll().child(self.render_detail(cx)));
         div()
             .size_full()
             .relative()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .child(h_flex().size_full().child(self.render_sidebar(cx)).child(content))
-            .child(self.render_approvals(cx))
-            .when_some(notice, |el, text| el.child(ui::approvals::notice(text, &theme, cx)))
+            .bg(p.canvas)
+            .text_color(p.ink)
+            .text_size(px(13.))
+            .child(h_flex().size_full().items_stretch().child(self.render_sidebar(cx)).child(self.render_list(cx)).child(detail))
+            .when_some(notice, |el, text| el.child(ui::approvals::notice(text, &p, cx)))
     }
 }

@@ -1,64 +1,77 @@
-use crate::app::CapsaApp;
-use crate::ui;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
+use crate::app::{CapsaApp, Section, Selected};
+use crate::connect::{self, Target};
+use crate::core::now_ms;
+use crate::ui::detail::{note, page, section};
+use crate::ui::{self, Palette, Tone};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{ClipboardItem, FontWeight, IntoElement, ParentElement, SharedString, Styled, div};
+use gpui_kit::{ClipboardItem, Context, IntoElement, ParentElement, SharedString, Styled, px};
 
-pub fn agent_instructions(port: u16) -> String {
-    format!(
-        "## API keys go through Capsa\n\
-         Never ask me for an API key and never put one in a file, env var or command line.\n\
-         Call APIs through the Capsa gateway: http://127.0.0.1:{port}/<key>/<path>, with the header `Capsa-Token: $CAPSA_TOKEN`.\n\
-         SDKs: set the base URL to http://127.0.0.1:{port}/<key> and the API key to $CAPSA_TOKEN.\n\
-         `capsa keys` lists the keys you may use. Missing one: `capsa request <name> --upstream <https url> --why \"<what for>\"`, then ask me to add it in the Capsa app.\n\
-         A 403 from Capsa is my rule or my answer: do not work around it."
-    )
-}
+const RUN: &str = "capsa run -- python summarize.py";
+const CALL: &str = "capsa call github /user";
 
 impl CapsaApp {
-    pub(crate) fn render_connect(&mut self, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let port = self.hub.port;
-        let curl = format!("curl -H \"Capsa-Token: $CAPSA_TOKEN\" http://127.0.0.1:{port}/github/user");
-        let sdk = format!("Anthropic(base_url=\"http://127.0.0.1:{port}/anthropic\", api_key=os.environ[\"CAPSA_TOKEN\"])");
-        let status = match &self.gateway_error {
-            None => ui::pill(format!("Running on 127.0.0.1:{port}"), ui::good(), &theme),
-            Some(e) => ui::pill(e.clone(), ui::bad(), &theme),
-        };
-        ui::page("Connect", "How programs call APIs through Capsa.", &theme)
-            .child(h_flex().gap_2().items_center().child(ui::row_label("Gateway", &theme)).child(status))
-            .child(snippet("connect-curl", "Any HTTP client", "Put the key name first in the path, and send the client token.", &curl, &theme))
-            .child(snippet("connect-sdk", "SDKs", "Point the base URL at the key, and use the client token as the API key. Capsa swaps it for the real key.", &sdk, &theme))
-            .child(snippet("connect-agent", "Tell your agent", "Paste this into CLAUDE.md or your agent's instructions.", &agent_instructions(port), &theme))
-            .when(self.gateway_error.is_some(), |el| {
-                el.child(ui::muted("Another program uses the port. Quit it, or set \"port\" in ~/Library/Application Support/Capsa/settings.json and restart Capsa.", &theme))
+    pub(crate) fn welcome(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Palette::of(cx.theme());
+        let entries = self.hub.activity.recent();
+        let calls = ui::today(&entries, now_ms(), self.offset).count();
+        let traffic = ui::panel(&p).px_4().py(px(14.)).child(
+            v_flex().gap(px(10.)).child(h_flex().justify_between().child(ui::caps("All calls, last 60 min", &p)).child(ui::caps(&format!("{calls} today"), &p))).child(ui::bars(
+                &ui::hour_of_calls(&entries, None, now_ms()),
+                44.,
+                None,
+                &p,
+            )),
+        );
+        page()
+            .child(ui::title("Your keys stay here.", 32.))
+            .child(ui::muted("Programs and agents call through Capsa with a token of their own. Capsa adds the key on the way out and keeps a ledger of every call.", &p))
+            .child(traffic)
+            .child(section("Agents", note("Connect Claude Code, Claude Desktop or Cursor in the sidebar. They get Capsa as an MCP server with no keys; allow keys per client.", &p), &p))
+            .child(section("Programs", snippet("snippet-run", RUN, "Sets ANTHROPIC_BASE_URL, OPENAI_BASE_URL, CAPSA_<KEY>_URL and the API key variables. Needs CAPSA_TOKEN.", &p), &p))
+            .child(section("Terminal", snippet("snippet-call", CALL, "JSON in, JSON out. Needs CAPSA_TOKEN.", &p), &p))
+            .when_some(self.gateway_error.clone(), |el, e| {
+                el.child(note(format!("{e}. Set \"port\" in ~/Library/Application Support/Capsa/settings.json and restart Capsa."), &p).text_color(ui::bad()))
             })
     }
-}
 
-fn snippet(id: &'static str, title: &'static str, detail: &'static str, text: &str, theme: &Theme) -> impl IntoElement + use<> {
-    let copy = text.to_string();
-    ui::card(theme).p_4().child(
-        v_flex()
-            .gap_2()
-            .child(h_flex().gap_2().items_center().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title)).child(
-                Button::new(SharedString::from(id)).small().outline().icon(IconName::Copy).label("Copy").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
-            ))
-            .child(ui::muted(detail, theme))
-            .child(ui::mono(text.to_string()).p_3().rounded_md().bg(theme.background).whitespace_normal()),
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_agent_instructions_name_the_port() {
-        let text = agent_instructions(9000);
-        assert!(text.contains("http://127.0.0.1:9000/<key>/<path>"));
-        assert!(text.contains("capsa request"));
+    pub fn connect_target(&mut self, target: Target, cx: &mut Context<Self>) {
+        let name = target.label();
+        let result = std::env::current_exe().map_err(anyhow::Error::from).and_then(|exe| {
+            let token = self.hub.change(|v| if v.clients.iter().any(|c| c.name == name) { v.new_client_token(name) } else { v.add_client(name, Vec::new(), now_ms()) })?;
+            connect::connect(target, &token, &exe)
+        });
+        self.refresh_connected();
+        match result {
+            Ok(()) => {
+                self.notice = None;
+                self.section = Section::Clients;
+                self.select(Selected::Client(name.to_string()), cx);
+            }
+            Err(e) => self.flash(Err(e), cx),
+        }
     }
+
+    pub fn disconnect_target(&mut self, target: Target, cx: &mut Context<Self>) {
+        let result = connect::disconnect(target).and_then(|()| {
+            self.hub.change(|v| {
+                v.remove_client(target.label());
+                Ok(())
+            })
+        });
+        self.refresh_connected();
+        self.selected = None;
+        self.flash(result, cx);
+    }
+}
+
+fn snippet(id: &'static str, text: &'static str, detail: &'static str, p: &Palette) -> impl IntoElement + use<> {
+    ui::panel(p).px_4().py(px(12.)).child(
+        v_flex()
+            .gap(px(8.))
+            .child(h_flex().gap_2().items_center().child(ui::mono(text).flex_1()).child(ui::button(SharedString::from(id), "Copy", Tone::Plain, p, move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            })))
+            .child(note(detail, p)),
+    )
 }
