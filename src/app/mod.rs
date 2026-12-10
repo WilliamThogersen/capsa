@@ -7,7 +7,7 @@ use crate::core::activity::Entry;
 use crate::core::{Appearance, Hub, Settings};
 use crate::ui;
 use crate::ui::keys::KeyForm;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -56,6 +56,8 @@ pub struct CapsaApp {
     pub notice: Option<String>,
     pub key_form: KeyForm,
     pub client_name: Entity<InputState>,
+    pub call_search: Entity<InputState>,
+    pub call_key: Option<String>,
     pub new_token: Option<(String, String)>,
     pub armed: Option<String>,
     seen: u64,
@@ -101,6 +103,13 @@ pub fn run(start: Start) {
 impl CapsaApp {
     fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let port = start.settings.port.to_string();
+        let call_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search calls"));
+        cx.subscribe_in(&call_search, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             hub: start.hub,
             section: Section::Keys,
@@ -115,6 +124,8 @@ impl CapsaApp {
             notice: None,
             key_form: KeyForm::new(window, cx),
             client_name: cx.new(|cx| InputState::new(window, cx).placeholder("Claude Code")),
+            call_search,
+            call_key: None,
             new_token: None,
             armed: None,
             seen: u64::MAX,
