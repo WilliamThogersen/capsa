@@ -157,3 +157,15 @@ fn the_cli_client_and_mcp_call_through_the_gateway() {
     assert!(text.contains("\"method\": \"POST\""), "{text}");
     assert!(!text.contains(SECRET));
 }
+
+#[test]
+fn a_probe_reaches_the_upstream_and_hides_the_key() {
+    let (hub, _) = hub_with(Confirm::Always, vec!["/nothing".into()]);
+    let key = hub.vault().key("demo").cloned().unwrap();
+    let probed = crate::gateway::probe::probe(&key);
+    assert_eq!(probed.status, Some(200));
+    assert_eq!(probed.path, "/");
+    assert!(probed.body.contains("Bearer [capsa:demo]"), "{}", probed.body);
+    assert!(!probed.body.contains(SECRET));
+    assert_eq!(probed.verdict(), "The key works.");
+}

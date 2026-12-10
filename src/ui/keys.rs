@@ -1,8 +1,9 @@
 use crate::app::{CapsaApp, Selected};
+use crate::core::presets::{self, Preset};
 use crate::core::vault::{Confirm, Key};
 use crate::core::{now_ms, requests::KeyRequest};
 use crate::ui::detail::{actions, header, note, page, section};
-use crate::ui::{self, Palette, Tone};
+use crate::ui::{self, Palette, Tone, guide};
 use anyhow::{Result, ensure};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -14,6 +15,8 @@ pub struct KeyForm {
     pub editing: Option<String>,
     pub confirm: Confirm,
     pub error: Option<String>,
+    pub preset: Option<&'static Preset>,
+    pub advanced: bool,
     name: Entity<InputState>,
     upstream: Entity<InputState>,
     secret: Entity<InputState>,
@@ -39,6 +42,8 @@ impl KeyForm {
             editing: None,
             confirm: Confirm::Never,
             error: None,
+            preset: None,
+            advanced: false,
             name: input(window, cx, "github"),
             upstream: input(window, cx, "https://api.github.com"),
             secret: cx.new(|cx| InputState::new(window, cx).placeholder("Paste the key").masked(true)),
@@ -70,6 +75,38 @@ impl KeyForm {
         self.editing = key.map(|k| k.name.clone());
         self.error = None;
         self.open = true;
+        self.preset = key.and_then(|k| presets::for_upstream(&k.upstream)).or_else(|| request.and_then(|r| presets::for_upstream(&r.upstream)));
+        self.advanced = key.is_some() || (request.is_some() && self.preset.is_none());
+        if key.is_none()
+            && let Some(preset) = self.preset
+        {
+            self.set_preset_fields(preset, request.is_none(), window, cx);
+        }
+    }
+
+    pub fn apply_preset(&mut self, preset: &'static Preset, window: &mut Window, cx: &mut Context<CapsaApp>) {
+        self.preset = Some(preset);
+        self.advanced = false;
+        self.set_preset_fields(preset, true, window, cx);
+    }
+
+    fn set_preset_fields(&mut self, preset: &'static Preset, with_name: bool, window: &mut Window, cx: &mut Context<CapsaApp>) {
+        let mut values = vec![(&self.upstream, preset.upstream), (&self.header, preset.header), (&self.format, preset.format), (&self.query, "")];
+        if with_name {
+            values.push((&self.name, preset.name));
+        }
+        for (state, value) in values {
+            state.update(cx, |s, cx| s.set_value(value, window, cx));
+        }
+    }
+
+    pub fn clear_preset(&mut self, window: &mut Window, cx: &mut Context<CapsaApp>) {
+        self.preset = None;
+        self.advanced = true;
+        let values = [(&self.name, ""), (&self.upstream, ""), (&self.header, "Authorization"), (&self.format, "Bearer {}"), (&self.query, "")];
+        for (state, value) in values {
+            state.update(cx, |s, cx| s.set_value(value, window, cx));
+        }
     }
 
     fn read(&self, cx: &Context<CapsaApp>, old: Option<&Key>) -> Result<Key> {
@@ -119,11 +156,16 @@ impl CapsaApp {
                 .child(h_flex().justify_between().child(ui::caps("Calls, last 60 min", &p)).child(ui::caps(&format!("{} today · {refused} refused", today.len()), &p)))
                 .child(ui::bars(&ui::hour_of_calls(&entries, Some(&key.name), now), 44., None, &p)),
         );
+        let test_name = key.name.clone();
+        let running = matches!(&self.testing, Some(guide::Testing::Running(n)) if *n == key.name);
+        let test = ui::button("test-key", if running { "Testing..." } else { "Test" }, Tone::Primary, &p, cx.listener(move |app, _, _, cx| app.test_key(&test_name, cx)));
         page()
-            .child(header(&key.name, format!("{} · {last}", ui::host(&key.upstream)), &p).child(edit))
+            .child(header(&key.name, format!("{} · {last}", ui::host(&key.upstream)), &p).child(h_flex().gap(px(8.)).child(test).child(edit)))
+            .children(self.test_result(&key.name, &p))
             .child(traffic)
-            .child(self.key_fields(key, &p, cx))
             .child(section("Used by", self.used_by(key, &p, cx), &p))
+            .child(self.key_usage(key, &p))
+            .child(section("Details", self.key_fields(key, &p, cx), &p))
             .child(self.remove_key_button(&key.name, &p, cx))
     }
 
@@ -238,21 +280,17 @@ impl CapsaApp {
     pub(crate) fn key_editor(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Palette::of(cx.theme());
         let form = &self.key_form;
-        let heading = if form.editing.is_some() { "Edit key" } else { "New key" };
-        let secret_hint = if form.editing.is_some() { "Leave empty to keep the stored key." } else { "Stored in the macOS Keychain. Capsa never shows it again." };
-        let confirm: Vec<_> = Confirm::ALL.iter().map(|&c| form_segment(c, form.confirm == c, &p, cx)).collect();
-        let fields = ui::panel(&p)
-            .child(ui::field("Name", Input::new(&form.name).small(), &p))
-            .child(ui::field("Upstream", Input::new(&form.upstream).small(), &p))
-            .child(ui::field("Secret", v_flex().gap_1().child(Input::new(&form.secret).small()).child(note(secret_hint, &p)), &p))
-            .child(ui::field("Header", h_flex().gap_2().child(div().flex_1().child(Input::new(&form.header).small())).child(div().flex_1().child(Input::new(&form.format).small())), &p))
-            .child(ui::field("Query", Input::new(&form.query).small(), &p))
-            .child(ui::field("Methods", Input::new(&form.methods).small(), &p))
-            .child(ui::field("Paths", Input::new(&form.paths).small(), &p))
-            .child(ui::field("Ask first", h_flex().child(ui::segments(&p).children(confirm)), &p).border_b_0());
+        let new = form.editing.is_none();
+        let heading = if new { "New key" } else { "Edit key" };
+        let chips = new.then(|| section("API", guide::preset_chips(form.preset, &p, cx), &p));
         let error = form.error.clone();
-        page().child(ui::title(heading, 32.)).child(fields).when_some(error, |el, e| el.child(div().text_color(ui::bad()).child(e))).child(
-            actions().child(ui::button("save-key", "Save key", Tone::Primary, &p, cx.listener(|app, _, _, cx| app.save_key(cx)))).child(ui::button(
+        page()
+            .child(ui::title(heading, 32.))
+            .children(chips)
+            .child(section("Key", self.key_form_fields(&p, cx), &p))
+            .child(section("Rules", self.key_form_rules(&p, cx), &p))
+            .when_some(error, |el, e| el.child(div().text_color(ui::bad()).child(e)))
+            .child(actions().child(ui::button("save-key", "Save key", Tone::Primary, &p, cx.listener(|app, _, _, cx| app.save_key(cx)))).child(ui::button(
                 "cancel-key",
                 "Cancel",
                 Tone::Plain,
@@ -261,8 +299,53 @@ impl CapsaApp {
                     app.key_form.open = false;
                     cx.notify();
                 }),
-            )),
-        )
+            )))
+    }
+
+    fn key_form_fields(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let form = &self.key_form;
+        let hint = match (form.editing.is_some(), form.preset) {
+            (true, _) => "Leave empty to keep the stored key.".to_string(),
+            (false, Some(preset)) => format!("Looks like {}. Stored in the macOS Keychain; Capsa never shows it again.", preset.hint),
+            (false, None) => "Stored in the macOS Keychain. Capsa never shows it again.".to_string(),
+        };
+        let sent_as = form.preset.filter(|_| !form.advanced).map(|preset| {
+            let change = ui::segment(
+                "show-advanced",
+                "Change",
+                false,
+                p,
+                cx.listener(|app, _, _, cx| {
+                    app.key_form.advanced = true;
+                    cx.notify();
+                }),
+            );
+            ui::field("Sent as", h_flex().gap_2().items_center().child(ui::mono(format!("{}: {}", preset.header, preset.format.replace("{}", "key")))).child(change), p)
+        });
+        let advanced = form.advanced || form.preset.is_none();
+        ui::panel(p)
+            .child(ui::field("Name", Input::new(&form.name).small(), p))
+            .child(ui::field("Secret", v_flex().gap_1().child(Input::new(&form.secret).small()).child(note(hint, p)), p))
+            .children(sent_as)
+            .when(advanced, |el| {
+                el.child(ui::field("Upstream", Input::new(&form.upstream).small(), p))
+                    .child(ui::field("Header", h_flex().gap_2().child(div().flex_1().child(Input::new(&form.header).small())).child(div().flex_1().child(Input::new(&form.format).small())), p))
+                    .child(ui::field("Query", Input::new(&form.query).small(), p))
+            })
+    }
+
+    fn key_form_rules(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let form = &self.key_form;
+        let confirm: Vec<_> = Confirm::ALL.iter().map(|&c| form_segment(c, form.confirm == c, p, cx)).collect();
+        v_flex()
+            .gap(px(8.))
+            .child(
+                ui::panel(p)
+                    .child(ui::field("Methods", Input::new(&form.methods).small(), p))
+                    .child(ui::field("Paths", Input::new(&form.paths).small(), p))
+                    .child(ui::field("Ask first", h_flex().child(ui::segments(p).children(confirm)), p).border_b_0()),
+            )
+            .child(note("Empty means all methods and all paths. Ask first on Writes makes every change wait for your Allow.", p))
     }
 }
 

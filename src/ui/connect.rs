@@ -23,9 +23,12 @@ impl CapsaApp {
                 &p,
             )),
         );
+        let steps = self.first_steps(&p, cx);
         page()
             .child(ui::title("Your keys stay here.", 32.))
-            .child(ui::muted("Programs and agents call through Capsa with a token of their own. Capsa adds the key on the way out and keeps a ledger of every call.", &p))
+            .child(ui::muted("Agents and programs never get your API keys. They call through Capsa with a token of their own, and Capsa adds the key on the way out.", &p))
+            .children(steps)
+            .child(section("How a call flows", crate::ui::guide::flow(&p), &p))
             .child(traffic)
             .child(section("Agents", note("Connect Claude Code, Claude Desktop or Cursor under Settings. They get Capsa as an MCP server with no keys; allow keys per client.", &p), &p))
             .child(section("Programs", snippet("snippet-run", RUN, "Sets ANTHROPIC_BASE_URL, OPENAI_BASE_URL, CAPSA_<KEY>_URL and the API key variables. Needs CAPSA_TOKEN.", &p), &p))

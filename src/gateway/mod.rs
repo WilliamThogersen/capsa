@@ -1,6 +1,7 @@
 mod control;
 mod forward;
 pub mod http;
+pub mod probe;
 
 use crate::core::activity::{Entry, Outcome};
 use crate::core::approvals::{self, Answer};
