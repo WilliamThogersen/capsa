@@ -53,6 +53,9 @@ pub struct CapsaApp {
     pub port_input: Entity<InputState>,
     pub login: bool,
     pub testing: Option<ui::guide::Testing>,
+    pub request_secret: Entity<InputState>,
+    pub request_id: Entity<InputState>,
+    seen_requests: usize,
     pub offset: time::UtcOffset,
     pub gateway_error: Option<String>,
     pub notice: Option<String>,
@@ -106,6 +109,7 @@ pub fn run(start: Start) {
 impl CapsaApp {
     fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let port = start.settings.port.to_string();
+        let start_requests = start.hub.requests.list().len();
         let call_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search calls"));
         cx.subscribe_in(&call_search, window, |_, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -124,6 +128,9 @@ impl CapsaApp {
             port_input: cx.new(|cx| InputState::new(window, cx).default_value(port)),
             login: login::enabled(),
             testing: None,
+            request_secret: cx.new(|cx| InputState::new(window, cx).placeholder("Paste the key").masked(true)),
+            request_id: cx.new(|cx| InputState::new(window, cx).placeholder("Paste the client or access key ID")),
+            seen_requests: start_requests,
             offset: start.offset,
             gateway_error: start.gateway_error,
             notice: None,
@@ -178,6 +185,7 @@ impl CapsaApp {
             Self::bring_forward(window, cx);
         }
         self.seen_waiting = waiting;
+        self.show_new_request(window, cx);
         if waiting > 0 {
             cx.notify();
         }
@@ -189,6 +197,18 @@ impl CapsaApp {
             self.seen = revision;
             cx.notify();
         }
+    }
+
+    fn show_new_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let requests = self.hub.requests.list();
+        if requests.len() > self.seen_requests
+            && let Some(newest) = requests.first()
+        {
+            self.section = Section::Requests;
+            self.select(Selected::Request(newest.name.clone()), cx);
+            Self::bring_forward(window, cx);
+        }
+        self.seen_requests = requests.len();
     }
 
     fn bring_forward(window: &mut Window, cx: &mut Context<Self>) {

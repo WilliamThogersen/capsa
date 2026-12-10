@@ -220,3 +220,20 @@ fn a_refused_call_keeps_the_request_and_no_response() {
     assert_eq!(entry.request, "secret [capsa:demo]");
     assert!(entry.response.is_empty());
 }
+
+#[test]
+fn an_agent_sets_up_a_key_and_capsa_records_who_asked() {
+    let (hub, token) = hub_with(Confirm::Never, Vec::new());
+    let gateway = crate::cli::client::Gateway::new(hub.port, Some(token));
+    let setup = serde_json::json!({ "name": "linear", "upstream": "https://api.linear.app", "why": "Read issues", "format": "{}", "methods": ["POST"], "paths": ["/graphql"], "where_to_find": "Settings > API" });
+    let reply = gateway.request_key(&setup).unwrap();
+    assert_eq!(reply["requested"], "linear");
+    let request = hub.requests.list().into_iter().next().unwrap();
+    assert_eq!(request.client, "test");
+    assert_eq!(request.format, "{}");
+    assert_eq!(request.paths, ["/graphql"]);
+    assert_eq!(request.hint, "Settings > API");
+    let anonymous = crate::cli::client::Gateway::new(hub.port, None);
+    anonymous.request_key(&serde_json::json!({ "name": "other", "upstream": "https://a.example", "why": "x" })).unwrap();
+    assert_eq!(hub.requests.list().into_iter().find(|r| r.name == "other").map(|r| r.client), Some(String::new()));
+}

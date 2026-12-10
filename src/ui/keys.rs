@@ -56,31 +56,31 @@ impl KeyForm {
     }
 
     pub fn fill(&mut self, key: Option<&Key>, request: Option<&KeyRequest>, window: &mut Window, cx: &mut Context<CapsaApp>) {
-        let name = key.map(|k| k.name.clone()).or_else(|| request.map(|r| r.name.clone())).unwrap_or_default();
-        let upstream = key.map(|k| k.upstream.clone()).or_else(|| request.map(|r| r.upstream.clone())).unwrap_or_default();
+        let asked = request.map(|r| r.to_key("", 0));
+        let source = key.or(asked.as_ref());
         let values = [
-            (&self.name, name),
-            (&self.upstream, upstream),
+            (&self.name, source.map_or_default(|k| k.name.clone())),
+            (&self.upstream, source.map_or_default(|k| k.upstream.clone())),
             (&self.secret, String::new()),
-            (&self.header, key.map_or_else(|| "Authorization".to_string(), |k| k.header.clone())),
-            (&self.format, key.map_or_else(|| "Bearer {}".to_string(), |k| k.format.clone())),
-            (&self.query, key.and_then(|k| k.query.clone()).unwrap_or_default()),
-            (&self.methods, key.map_or_default(|k| k.methods.join(", "))),
-            (&self.paths, key.map_or_default(|k| k.paths.join(", "))),
+            (&self.header, source.map_or_else(|| "Authorization".to_string(), |k| k.header.clone())),
+            (&self.format, source.map_or_else(|| "Bearer {}".to_string(), |k| k.format.clone())),
+            (&self.query, source.and_then(|k| k.query.clone()).unwrap_or_default()),
+            (&self.methods, source.map_or_default(|k| k.methods.join(", "))),
+            (&self.paths, source.map_or_default(|k| k.paths.join(", "))),
         ];
         for (state, value) in values {
             state.update(cx, |s, cx| s.set_value(value, window, cx));
         }
-        self.confirm = key.map_or(Confirm::Never, |k| k.confirm);
+        self.confirm = source.map_or(Confirm::Never, |k| k.confirm);
         self.editing = key.map(|k| k.name.clone());
         self.error = None;
         self.open = true;
         self.preset = key.and_then(|k| presets::for_upstream(&k.upstream)).or_else(|| request.and_then(|r| presets::for_upstream(&r.upstream)));
-        self.advanced = key.is_some() || (request.is_some() && self.preset.is_none());
-        if key.is_none()
+        self.advanced = key.is_some() || request.is_some();
+        if source.is_none()
             && let Some(preset) = self.preset
         {
-            self.set_preset_fields(preset, request.is_none(), window, cx);
+            self.set_preset_fields(preset, true, window, cx);
         }
     }
 
