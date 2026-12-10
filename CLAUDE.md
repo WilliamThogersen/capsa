@@ -23,8 +23,11 @@ launching it.
   the shared state the gateway and the app both hold.
 - `gateway/`: a small HTTP/1.1 server on std `TcpListener` and `httparse`, one thread per connection, one request per
   connection (`Connection: close`). Upstream calls go through `ureq`.
-- `app/` and `ui/`: the GPUI window, menu bar item and pages.
-- `cli.rs`: the commands that talk to a running app over `/_capsa/...`.
+- `app/` and `ui/`: the GPUI window and menu bar item. The window has three columns: section tiles
+  (`ui/sidebar.rs`), the list of the section (`ui/list.rs`) and the detail of what is selected (`ui/detail.rs`). Colours
+  and type live in `ui::Palette` and the helpers in `ui/mod.rs`.
+- `cli/`: `call`, `run`, `mcp` and the control commands, all through `cli/client.rs`, which talks to the running app.
+- `connect.rs`: writes Capsa's MCP entry for Claude Code (through `claude mcp add`), Claude Desktop and Cursor.
 
 ## Why the code is the way it is
 
@@ -49,3 +52,13 @@ launching it.
   test in that file.
 - `let _ =` is used for writes to a client connection that may already be closed, for socket timeouts, and for
   appending to the activity log and saving key requests: losing one of those does not change what is allowed.
+- `capsa run` has no GitHub preset: `GITHUB_TOKEN` is also read by tools that call github.com directly, which would
+  send the Capsa token there. Presets exist only for SDKs whose base URL variable sends them to Capsa.
+- Connecting an agent from the app makes a client with no keys: least privilege, the user switches keys on.
+  Connecting is only possible from the app, never from the CLI, so an agent cannot mint its own client.
+- Claude Code's MCP entry is written with `claude mcp add -s user`, not by editing `~/.claude.json`, which Claude
+  Code rewrites while it runs.
+- The UI font for keys, paths and labels is Menlo: SF Mono is not a public font family, so GPUI cannot load it by
+  name.
+- `connect::is_connected` reads the agents' config files, which can be large (`~/.claude.json`), so the result is kept
+  in `CapsaApp::connected` and refreshed only at start and after Connect or Disconnect, not on every render.

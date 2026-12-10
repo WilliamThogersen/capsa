@@ -1,60 +1,39 @@
-use crate::app::CapsaApp;
+use crate::app::{CapsaApp, Selected};
+use crate::connect::Target;
 use crate::core::now_ms;
 use crate::core::vault::Client;
-use crate::ui;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use crate::ui::detail::{actions, header, note, page, section};
+use crate::ui::{self, Palette, Tone};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{ClipboardItem, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div};
+use gpui_kit::{ClipboardItem, Context, IntoElement, ParentElement, SharedString, Styled, div, px};
 
 impl CapsaApp {
-    pub(crate) fn render_clients(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let (clients, keys) = {
-            let vault = self.hub.vault();
-            (vault.clients.clone(), vault.keys.iter().map(|k| k.name.clone()).collect::<Vec<_>>())
-        };
-        let page = ui::page("Clients", "Each program that calls through Capsa gets its own token and its own keys.", &theme).child(self.new_client(&theme, cx));
-        let page = page.when_some(self.new_token.clone(), |el, (name, token)| el.child(token_card(&name, &token, &theme, cx)));
-        if clients.is_empty() {
-            return page.child(ui::empty(IconName::UsersRound, "No clients yet", "Make one for each agent or script, then give it the token.", &theme));
-        }
-        let rows: Vec<_> = clients.iter().map(|c| self.client_row(c, &keys, &theme, cx)).collect();
-        page.child(v_flex().gap_2().children(rows))
+    pub(crate) fn client_detail(&mut self, client: &Client, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Palette::of(cx.theme());
+        let keys: Vec<String> = self.hub.vault().keys.iter().map(|k| k.name.clone()).collect();
+        let token = self.new_token.clone().filter(|(n, _)| *n == client.name).map(|(_, t)| t);
+        let rows: Vec<_> = keys.iter().map(|key| key_switch(client, key, &p, cx)).collect();
+        let allowed = if rows.is_empty() { div().child(note("Add a key first, then allow it here.", &p)).into_any_element() } else { ui::panel(&p).children(rows).into_any_element() };
+        page()
+            .child(header(&client.name, format!("since {}", ui::when(client.created_at, now_ms(), self.offset)), &p))
+            .when_some(token, |el, t| el.child(token_panel(&t, &p)))
+            .child(section("Keys it may use", allowed, &p))
+            .child(self.client_actions(client, &p, cx))
     }
 
-    fn new_client(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        ui::card(theme).p_3().child(h_flex().gap_2().items_center().child(ui::row_label("New client", theme)).child(div().flex_1().child(Input::new(&self.client_name).small())).child(
-            Button::new("add-client").small().primary().icon(IconName::Plus).label("Make token").on_click(cx.listener(|app, _, window, cx| {
-                let name = app.client_name.read(cx).value().trim().to_string();
-                match app.hub.change(|v| v.add_client(&name, Vec::new(), now_ms())) {
-                    Ok(token) => {
-                        app.new_token = Some((name, token));
-                        app.notice = None;
-                        app.client_name.update(cx, |s, cx| s.set_value("", window, cx));
-                    }
-                    Err(e) => app.notice = Some(format!("{e:#}")),
-                }
-                cx.notify();
-            })),
-        ))
-    }
-
-    fn client_row(&self, client: &Client, keys: &[String], theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let switches: Vec<_> = keys.iter().map(|key| key_switch(client, key, cx)).collect();
-        let name = client.name.clone();
+    fn client_actions(&self, client: &Client, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let renew_name = client.name.clone();
+        let remove_name = client.name.clone();
+        let target = Target::ALL.into_iter().find(|t| t.label() == client.name && self.connected.contains(t));
         let armed = self.armed.as_deref() == Some(client.name.as_str());
-        let remove = Button::new(SharedString::from(format!("remove-client-{name}")))
-            .small()
-            .with_variant(if armed { ButtonVariant::Danger } else { ButtonVariant::Ghost })
-            .icon(IconName::Trash)
-            .when(armed, |b| b.label("Remove for good"))
-            .on_click(cx.listener(move |app, _, _, cx| app.remove_client(&name, cx)));
-        let renew = Button::new(SharedString::from(format!("renew-{renew_name}"))).small().ghost().icon(IconName::RefreshCw).tooltip("Make a new token; the old one stops working").on_click(
+        let renew = ui::button(
+            "renew-token",
+            "New token",
+            Tone::Plain,
+            p,
             cx.listener(move |app, _, _, cx| {
                 match app.hub.change(|v| v.new_client_token(&renew_name)) {
                     Ok(token) => app.new_token = Some((renew_name.clone(), token)),
@@ -63,25 +42,12 @@ impl CapsaApp {
                 cx.notify();
             }),
         );
-        ui::card(theme).px_4().py_3().child(
-            v_flex()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .items_center()
-                        .child(ui::icon(IconName::UserRound, 16.0, ui::calm()))
-                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(client.name.clone()))
-                        .child(ui::muted(format!("since {}", ui::clock(client.created_at, self.offset)), theme).text_xs())
-                        .child(renew)
-                        .child(remove),
-                )
-                .child(if switches.is_empty() {
-                    ui::muted("Add a key first, then allow it here.", theme).into_any_element()
-                } else {
-                    h_flex().flex_wrap().gap_4().children(switches).into_any_element()
-                }),
-        )
+        let remove =
+            ui::button("remove-client", if armed { "Click again to remove for good" } else { "Remove client" }, Tone::Danger, p, cx.listener(move |app, _, _, cx| app.remove_client(&remove_name, cx)));
+        actions()
+            .when_some(target, |el, t| el.child(ui::button("disconnect", format!("Disconnect {}", t.label()), Tone::Plain, p, cx.listener(move |app, _, _, cx| app.disconnect_target(t, cx)))))
+            .when(target.is_none(), |el| el.child(renew))
+            .child(remove)
     }
 
     fn remove_client(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -91,6 +57,7 @@ impl CapsaApp {
             return;
         }
         self.armed = None;
+        self.selected = None;
         if self.new_token.as_ref().is_some_and(|(n, _)| n == name) {
             self.new_token = None;
         }
@@ -100,35 +67,55 @@ impl CapsaApp {
         });
         self.flash(result, cx);
     }
+
+    pub(crate) fn new_client(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Palette::of(cx.theme());
+        let make = ui::button(
+            "make-token",
+            "Make token",
+            Tone::Primary,
+            &p,
+            cx.listener(|app, _, window, cx| {
+                let name = app.client_name.read(cx).value().trim().to_string();
+                match app.hub.change(|v| v.add_client(&name, Vec::new(), now_ms())) {
+                    Ok(token) => {
+                        app.new_token = Some((name.clone(), token));
+                        app.notice = None;
+                        app.client_name.update(cx, |s, cx| s.set_value("", window, cx));
+                        app.selected = Some(Selected::Client(name));
+                    }
+                    Err(e) => app.notice = Some(format!("{e:#}")),
+                }
+                cx.notify();
+            }),
+        );
+        page()
+            .child(ui::title("New client", 32.))
+            .child(ui::muted("A script or program that calls through Capsa. It gets its own token, and no keys until you allow them.", &p))
+            .child(ui::panel(&p).child(ui::field("Name", Input::new(&self.client_name), &p).border_b_0()))
+            .child(actions().child(make))
+            .child(note("Claude Code, Claude Desktop and Cursor are easier: use Connect in the sidebar.", &p))
+    }
 }
 
-fn key_switch(client: &Client, key: &str, cx: &mut Context<CapsaApp>) -> impl IntoElement + use<> {
+fn key_switch(client: &Client, key: &str, p: &Palette, cx: &mut Context<CapsaApp>) -> impl IntoElement + use<> {
     let (client_name, key_name) = (client.name.clone(), key.to_string());
-    Switch::new(SharedString::from(format!("allow-{}-{key}", client.name))).checked(client.keys.iter().any(|k| k == key)).label(key.to_string()).on_click(cx.listener(
-        move |app, checked: &bool, _, cx| {
-            let result = app.hub.change(|v| v.set_client_key(&client_name, &key_name, *checked));
-            app.flash(result, cx);
-        },
-    ))
+    let switch = Switch::new(SharedString::from(format!("allow-{}-{key}", client.name))).checked(client.keys.iter().any(|k| k == key)).on_click(cx.listener(move |app, checked: &bool, _, cx| {
+        let result = app.hub.change(|v| v.set_client_key(&client_name, &key_name, *checked));
+        app.flash(result, cx);
+    }));
+    h_flex().px_4().py(px(10.)).gap_3().items_center().border_b_1().border_color(p.line).child(ui::avatar(key, 24., p)).child(div().flex_1().child(key.to_string())).child(switch)
 }
 
-fn token_card(name: &str, token: &str, theme: &Theme, cx: &mut Context<CapsaApp>) -> impl IntoElement + use<> {
+fn token_panel(token: &str, p: &Palette) -> impl IntoElement + use<> {
     let copy = token.to_string();
-    ui::card(theme).p_4().border_color(ui::brand_from().opacity(0.6)).child(
+    ui::panel(p).border_color(ui::accent().opacity(0.5)).px_4().py(px(14.)).child(
         v_flex()
-            .gap_2()
-            .child(h_flex().gap_2().items_center().child(ui::icon(IconName::ShieldCheck, 16.0, ui::brand_from())).child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Token for {name}"))))
-            .child(ui::muted("Shown once. Give it to the program, for example as CAPSA_TOKEN in its environment. It only works on this Mac, and only for the keys you allow.", theme))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(ui::mono(token.to_string()).flex_1().px_2().py_1().rounded_md().bg(theme.background))
-                    .child(Button::new("copy-token").small().outline().icon(IconName::Copy).label("Copy").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
-                    .child(Button::new("hide-token").small().ghost().icon(IconName::X).on_click(cx.listener(|app, _, _, cx| {
-                        app.new_token = None;
-                        cx.notify();
-                    }))),
-            ),
+            .gap(px(10.))
+            .child(ui::caps("Token, shown once", p))
+            .child(h_flex().gap_2().items_center().child(ui::mono(token.to_string()).flex_1().min_w_0()).child(ui::button("copy-token", "Copy", Tone::Plain, p, move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+            })))
+            .child(note("Give it to the program as CAPSA_TOKEN. It works only on this Mac, and only for the keys you allow.", p)),
     )
 }
