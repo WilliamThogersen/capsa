@@ -31,7 +31,7 @@ impl CapsaApp {
             Section::Ledger | Section::Refused => self.call_rows(&p, cx),
             Section::Waiting => self.ask_rows(&p, cx),
             Section::Clients => self.client_rows(&p, cx),
-            Section::Requests => self.request_rows(&p, cx),
+            Section::Requests | Section::Settings => self.request_rows(&p, cx),
         };
         let body =
             if rows.is_empty() { self.empty_list(&p).into_any_element() } else { div().id("list").flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).children(rows).into_any_element() };
@@ -73,7 +73,7 @@ impl CapsaApp {
             Section::Refused => format!("{n} refused or failed"),
             Section::Waiting => format!("{n} waiting for you"),
             Section::Clients => format!("{n} clients"),
-            Section::Requests => format!("{n} asked for by agents"),
+            Section::Requests | Section::Settings => format!("{n} asked for by agents"),
         }
     }
 
@@ -84,7 +84,7 @@ impl CapsaApp {
             Section::Refused => ("Nothing refused", "Calls Capsa stopped show up here."),
             Section::Waiting => ("Nothing waiting", "Calls that need your answer show up here."),
             Section::Clients => ("No clients yet", "Connect an app, or make a client for a script."),
-            Section::Requests => ("No requests", "Keys agents ask for show up here."),
+            Section::Requests | Section::Settings => ("No requests", "Keys agents ask for show up here."),
         };
         ui::empty(heading, detail, p)
     }

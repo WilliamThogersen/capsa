@@ -94,7 +94,7 @@ impl CapsaApp {
             .child(ui::muted("A script or program that calls through Capsa. It gets its own token, and no keys until you allow them.", &p))
             .child(ui::panel(&p).child(ui::field("Name", Input::new(&self.client_name), &p).border_b_0()))
             .child(actions().child(make))
-            .child(note("Claude Code, Claude Desktop and Cursor are easier: use Connect in the sidebar.", &p))
+            .child(note("Claude Code, Claude Desktop and Cursor are easier: connect them under Settings.", &p))
     }
 }
 

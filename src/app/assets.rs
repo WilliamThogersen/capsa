@@ -47,6 +47,7 @@ mod tests {
             "check",
             "x",
             "inbox",
+            "settings",
         ] {
             assert!(CapsaAssets.load(&format!("icons/{name}.svg")).unwrap().is_some(), "{name}");
         }
