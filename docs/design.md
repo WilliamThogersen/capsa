@@ -42,6 +42,23 @@ A key is stored with:
 | methods | Allowed methods; empty means all |
 | paths | Allowed path prefixes, whole segments; empty means all |
 | confirm | `never`, `writes` (everything but GET, HEAD, OPTIONS) or `always`: ask in the app before sending |
+| auth | `static` (default: the secret itself goes in the header or query) or `clientCredentials` (below) |
+
+### Client credentials
+
+Some APIs, like Shopware's Admin API, take a short-lived access token that is fetched with a client ID and a client
+secret (OAuth2 client credentials). Such a key stores `auth: {kind: "clientCredentials", tokenUrl, clientId,
+tokenFormat}`, and its `secret` is the client secret. `tokenUrl` follows the same rules as `upstream`; `tokenFormat`
+is `json` (default, `{"grant_type":"client_credentials","client_id":...,"client_secret":...}`) or `form`
+(`application/x-www-form-urlencoded`). The Shopware preset derives the token URL as `{shop}/api/oauth/token`.
+
+Before forwarding, the gateway `POST`s to the token URL (15 s timeout, same agent settings as upstream calls, answer
+capped at 64 KB) and puts the access token where the secret would go: `format` with `{}` as the token. The token is
+cached per key name, together with a hash of token URL, client ID, client secret and format, so a changed key fetches
+a new one. It is used until `expires_in` minus 30 seconds (300 s when the answer has no `expires_in`). A 401 from the
+upstream drops the cached token without retrying; the next call fetches a fresh one. When the token endpoint fails,
+the caller gets a 502 naming the token URL. Both the client secret and the current access token are redacted from
+responses, errors and the activity log; the client ID is not secret.
 
 ## Clients
 
@@ -92,5 +109,5 @@ dismisses it. Nothing in a request is trusted: it only fills in a form a person 
   click it without computer use.
 - Identifying the calling process. Clients are identified by token.
 - An HTTPS proxy mode (`HTTPS_PROXY` with a local CA) for programs that cannot change their base URL.
-- OAuth sign-in for keys that need refreshing.
+- OAuth sign-in in a browser (authorization code) for keys that need refreshing. Client credentials are supported.
 - Launch at login.

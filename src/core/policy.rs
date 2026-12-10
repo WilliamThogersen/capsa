@@ -65,6 +65,7 @@ mod tests {
             methods: vec!["GET".into()],
             paths: vec!["/repos/acme".into()],
             confirm: Confirm::Never,
+            auth: crate::core::vault::Auth::Static,
             created_at: 0,
         }
     }
