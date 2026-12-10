@@ -7,12 +7,10 @@ use tray_icon::menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem,
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 const CANVAS: u16 = 36;
-const STROKE: f32 = 2.6;
-const BOX_HALF_W: f32 = 12.0;
-const BOX_TOP: f32 = 11.0;
-const BOX_BOTTOM: f32 = 29.0;
-const LID_TOP: f32 = 6.0;
-const CORNER: f32 = 3.0;
+const RING_RADIUS: f32 = 10.5;
+const RING_HALF: f32 = 2.6;
+const RING_GAP: f32 = 0.663;
+const DOT_RADIUS: f32 = 3.4;
 const SHOWN: usize = 5;
 const LONGEST: usize = 64;
 const OPEN: &str = "capsa.open";
@@ -158,7 +156,7 @@ fn raster() -> Vec<u8> {
     (0..CANVAS)
         .flat_map(|y| (0..CANVAS).map(move |x| (x, y)))
         .flat_map(|(x, y)| {
-            let alpha = box_outline(f32::from(x) + 0.5, f32::from(y) + 0.5);
+            let alpha = glyph(f32::from(x) + 0.5, f32::from(y) + 0.5);
             [0, 0, 0, channel(alpha)]
         })
         .collect()
@@ -173,19 +171,18 @@ fn edge(distance: f32) -> f32 {
     (0.5 - distance).clamp(0.0, 1.0)
 }
 
-fn rounded_rect(x: f32, y: f32, top: f32, bottom: f32, half_w: f32) -> f32 {
-    let centre_x = f32::from(CANVAS) / 2.0;
-    let centre_y = f32::midpoint(top, bottom);
-    let half_h = (bottom - top) / 2.0;
-    let (qx, qy) = ((x - centre_x).abs() - (half_w - CORNER), (y - centre_y).abs() - (half_h - CORNER));
-    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - CORNER
+fn ring(dx: f32, dy: f32) -> f32 {
+    if dy.atan2(dx).abs() >= RING_GAP {
+        return (dx.hypot(dy) - RING_RADIUS).abs() - RING_HALF;
+    }
+    let (end_x, end_y) = (RING_RADIUS * RING_GAP.cos(), RING_RADIUS * RING_GAP.sin());
+    (dx - end_x).hypot(dy.abs() - end_y) - RING_HALF
 }
 
-fn box_outline(x: f32, y: f32) -> f32 {
-    let body = rounded_rect(x, y, BOX_TOP, BOX_BOTTOM, BOX_HALF_W).abs() - STROKE / 2.0;
-    let lid = rounded_rect(x, y, LID_TOP, BOX_TOP - 1.0, BOX_HALF_W + 2.0).abs() - STROKE / 2.0;
-    let latch = ((x - f32::from(CANVAS) / 2.0).abs() - 3.0).max((y - 16.0).abs() - 1.3);
-    edge(body.min(lid).min(latch))
+fn glyph(x: f32, y: f32) -> f32 {
+    let middle = f32::from(CANVAS) / 2.0;
+    let (dx, dy) = (x - middle, y - middle);
+    edge(ring(dx, dy).min(dx.hypot(dy) - DOT_RADIUS))
 }
 
 #[cfg(test)]
