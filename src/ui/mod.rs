@@ -2,6 +2,7 @@ pub mod approvals;
 pub mod clients;
 pub mod connect;
 pub mod detail;
+pub mod guide;
 pub mod keys;
 pub mod ledger;
 pub mod list;
@@ -149,7 +150,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, tone: To
     }
 }
 
-pub fn segment(id: impl Into<ElementId>, label: &'static str, selected: bool, p: &Palette, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool, p: &Palette, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(24.))
@@ -162,7 +163,7 @@ pub fn segment(id: impl Into<ElementId>, label: &'static str, selected: bool, p:
         .on_click(on_click)
         .when(selected, |el| el.bg(p.ink).text_color(p.inverse))
         .when(!selected, |el| el.text_color(p.muted))
-        .child(label)
+        .child(label.into())
 }
 
 pub fn segments(p: &Palette) -> Div {
@@ -269,7 +270,20 @@ mod tests {
     use super::*;
 
     fn entry(at: i64, key: &str, outcome: Outcome) -> Entry {
-        Entry { at, client: "c".into(), key: key.into(), method: "GET".into(), path: "/".into(), status: Some(200), outcome, ms: 1, note: String::new() }
+        Entry {
+            at,
+            client: "c".into(),
+            key: key.into(),
+            method: "GET".into(),
+            path: "/".into(),
+            status: Some(200),
+            outcome,
+            ms: 1,
+            note: String::new(),
+            query: String::new(),
+            request: String::new(),
+            response: String::new(),
+        }
     }
 
     #[test]
