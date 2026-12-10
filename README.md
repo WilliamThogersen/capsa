@@ -13,13 +13,13 @@ Rust with [GPUI](https://www.gpui.rs) through [gpui-kit](https://gpui-kit.com), 
   it. Capsa keeps only a hash of the token.
 - **Ask me first**: a request that needs your answer waits, and Capsa comes to the front with Allow and Deny. No answer
   in 2 minutes is a no.
-- **Activity**: every call, refused or sent, with client, key, method, path, status and time. Never the key.
+- **Ledger**: every call, refused or sent, with client, key, method, path, status and time. Never the key.
 - **Requests**: an agent that needs an API you have no key for runs `capsa request`, and it shows up here with the
   form filled in.
 
 ## Using Capsa
 
-**Agents** get Capsa as an MCP server. In the app, Connect > Claude Code (or Claude Desktop, Cursor) makes a client
+**Agents** get Capsa as an MCP server. Under Connected apps in the sidebar, Connect next to Claude Code (or Claude Desktop, Cursor) makes a client
 for it and writes the MCP config. The agent then has three tools: `list_keys`, `call` and `request_key`.
 
 **Programs and SDKs** start through `capsa run`, which sets the variables their SDK reads:

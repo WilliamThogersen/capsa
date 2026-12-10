@@ -23,7 +23,9 @@ launching it.
   the shared state the gateway and the app both hold.
 - `gateway/`: a small HTTP/1.1 server on std `TcpListener` and `httparse`, one thread per connection, one request per
   connection (`Connection: close`). Upstream calls go through `ureq`.
-- `app/` and `ui/`: the GPUI window, menu bar item and pages.
+- `app/` and `ui/`: the GPUI window and menu bar item. The window has three columns: section tiles
+  (`ui/sidebar.rs`), the list of the section (`ui/list.rs`) and the detail of what is selected (`ui/detail.rs`). Colours
+  and type live in `ui::Palette` and the helpers in `ui/mod.rs`.
 - `cli/`: `call`, `run`, `mcp` and the control commands, all through `cli/client.rs`, which talks to the running app.
 - `connect.rs`: writes Capsa's MCP entry for Claude Code (through `claude mcp add`), Claude Desktop and Cursor.
 
@@ -56,3 +58,7 @@ launching it.
   Connecting is only possible from the app, never from the CLI, so an agent cannot mint its own client.
 - Claude Code's MCP entry is written with `claude mcp add -s user`, not by editing `~/.claude.json`, which Claude
   Code rewrites while it runs.
+- The UI font for keys, paths and labels is Menlo: SF Mono is not a public font family, so GPUI cannot load it by
+  name.
+- `connect::is_connected` reads the agents' config files, which can be large (`~/.claude.json`), so the result is kept
+  in `CapsaApp::connected` and refreshed only at start and after Connect or Disconnect, not on every render.

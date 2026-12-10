@@ -1,14 +1,13 @@
-use crate::app::CapsaApp;
+use crate::app::{CapsaApp, Selected};
 use crate::core::vault::{Confirm, Key};
 use crate::core::{now_ms, requests::KeyRequest};
-use crate::ui;
+use crate::ui::detail::{actions, header, note, page, section};
+use crate::ui::{self, Palette, Tone};
 use anyhow::{Result, ensure};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div};
+use gpui_kit::{AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px};
 
 pub struct KeyForm {
     pub open: bool,
@@ -95,56 +94,109 @@ impl KeyForm {
 }
 
 impl CapsaApp {
-    pub(crate) fn render_keys(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let keys = self.hub.vault().keys.clone();
-        let add = Button::new("add-key").small().primary().icon(IconName::Plus).label("Add key").on_click(cx.listener(|app, _, window, cx| {
-            app.key_form.fill(None, None, window, cx);
-            cx.notify();
-        }));
-        let page = ui::page("Keys", "API keys Capsa adds on the way out. Programs only ever hold a client token.", &theme).child(h_flex().child(add));
-        let page = page.when(self.key_form.open, |el| el.child(self.key_editor(cx)));
-        if keys.is_empty() && !self.key_form.open {
-            return page.child(ui::empty(IconName::KeyRound, "No keys yet", "Add one here, or have an agent ask for one with capsa request.", &theme));
-        }
-        let rows: Vec<_> = keys.iter().map(|k| self.key_row(k, &theme, cx)).collect();
-        page.child(v_flex().gap_2().children(rows))
+    pub(crate) fn key_detail(&mut self, key: &Key, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Palette::of(cx.theme());
+        let entries = self.hub.activity.recent();
+        let now = now_ms();
+        let last = entries.iter().find(|e| e.key == key.name).map_or_else(|| "no calls yet".to_string(), |e| format!("last call {}", ui::ago(e.at, now)));
+        let today: Vec<_> = ui::today(&entries, now, self.offset).filter(|e| e.key == key.name).collect();
+        let refused = today.iter().filter(|e| e.outcome != crate::core::activity::Outcome::Sent).count();
+        let edit_name = key.name.clone();
+        let edit = ui::button(
+            "edit-key",
+            "Edit",
+            Tone::Plain,
+            &p,
+            cx.listener(move |app, _, window, cx| {
+                let key = app.hub.vault().key(&edit_name).cloned();
+                app.key_form.fill(key.as_ref(), None, window, cx);
+                cx.notify();
+            }),
+        );
+        let traffic = ui::panel(&p).px_4().py(px(14.)).child(
+            v_flex()
+                .gap(px(10.))
+                .child(h_flex().justify_between().child(ui::caps("Calls, last 60 min", &p)).child(ui::caps(&format!("{} today · {refused} refused", today.len()), &p)))
+                .child(ui::bars(&ui::hour_of_calls(&entries, Some(&key.name), now), 44., None, &p)),
+        );
+        page()
+            .child(header(&key.name, format!("{} · {last}", ui::host(&key.upstream)), &p).child(edit))
+            .child(traffic)
+            .child(self.key_fields(key, &p, cx))
+            .child(section("Used by", self.used_by(key, &p, cx), &p))
+            .child(self.remove_key_button(&key.name, &p, cx))
     }
 
-    fn key_row(&self, key: &Key, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let name = key.name.clone();
-        let edit_name = key.name.clone();
-        let armed = self.armed.as_deref() == Some(key.name.as_str());
-        let rules = rules_text(key);
-        let remove = Button::new(SharedString::from(format!("remove-{name}")))
-            .small()
-            .with_variant(if armed { ButtonVariant::Danger } else { ButtonVariant::Ghost })
-            .icon(IconName::Trash)
-            .when(armed, |b| b.label("Remove for good"))
-            .on_click(cx.listener(move |app, _, _, cx| app.remove_key(&name, cx)));
-        let edit = Button::new(SharedString::from(format!("edit-{edit_name}"))).small().ghost().icon(IconName::Pencil).on_click(cx.listener(move |app, _, window, cx| {
-            let key = app.hub.vault().key(&edit_name).cloned();
-            app.key_form.fill(key.as_ref(), None, window, cx);
-            cx.notify();
-        }));
-        ui::card(theme).px_4().py_3().child(
-            h_flex()
-                .gap_3()
-                .items_center()
-                .child(ui::icon(IconName::KeyRound, 16.0, ui::brand_from()))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(h_flex().gap_2().items_center().child(div().font_weight(FontWeight::SEMIBOLD).child(key.name.clone())).child(ui::muted(key.upstream.clone(), theme)))
-                        .child(ui::mono(self.hub.base_url(&key.name)).text_color(theme.muted_foreground))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(rules)),
-                )
-                .child(ui::pill(format!("Ask: {}", key.confirm.label()), if key.confirm == Confirm::Never { ui::calm() } else { ui::warn() }, theme))
-                .child(edit)
-                .child(remove),
+    fn key_fields(&self, key: &Key, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let base = self.hub.base_url(&key.name);
+        let copy = base.clone();
+        let sent_as = key.query.as_ref().map_or_else(|| format!("{}: {}", key.header, key.format.replace("{}", "key")), |q| format!("query parameter {q}"));
+        let methods = if key.methods.is_empty() { "all".to_string() } else { key.methods.join(", ") };
+        let paths = if key.paths.is_empty() { "all".to_string() } else { key.paths.join(", ") };
+        let confirm: Vec<_> = Confirm::ALL.iter().map(|&c| Self::confirm_segment(&key.name, c, key.confirm == c, p, cx)).collect();
+        let url = div().id("copy-base").cursor_pointer().on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))).child(ui::mono(base));
+        ui::panel(p)
+            .child(ui::field("Key", ui::mono(mask(&key.secret)), p))
+            .child(ui::field("Sent as", ui::mono(sent_as), p))
+            .child(ui::field("Methods", methods, p))
+            .child(ui::field("Paths", ui::mono(paths), p))
+            .child(ui::field("Base URL", url, p))
+            .child(ui::field("Ask first", h_flex().child(ui::segments(p).children(confirm)), p).border_b_0())
+    }
+
+    fn confirm_segment(name: &str, confirm: Confirm, selected: bool, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let name = name.to_string();
+        ui::segment(
+            SharedString::from(format!("ask-{}", confirm.label())),
+            confirm.label(),
+            selected,
+            p,
+            cx.listener(move |app, _, _, cx| {
+                let result = app.hub.change(|v| {
+                    let mut key = v.key(&name).cloned().ok_or_else(|| anyhow::anyhow!("the key is gone"))?;
+                    key.confirm = confirm;
+                    v.put_key(key, Some(&name))
+                });
+                app.flash(result, cx);
+            }),
         )
+    }
+
+    fn used_by(&self, key: &Key, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let clients = self.hub.vault().clients.clone();
+        if clients.is_empty() {
+            return div().child(note("No clients yet. Connect an app in the sidebar, or make a client under Clients.", p));
+        }
+        let chips: Vec<_> = clients
+            .iter()
+            .map(|client| {
+                let allowed = client.keys.contains(&key.name);
+                let (client_name, key_name) = (client.name.clone(), key.name.clone());
+                let label = if allowed { client.name.clone() } else { format!("+ {}", client.name) };
+                ui::button(
+                    SharedString::from(format!("use-{}", client.name)),
+                    label,
+                    if allowed { Tone::Primary } else { Tone::Plain },
+                    p,
+                    cx.listener(move |app, _, _, cx| {
+                        let result = app.hub.change(|v| v.set_client_key(&client_name, &key_name, !allowed));
+                        app.flash(result, cx);
+                    }),
+                )
+                .h(px(26.))
+                .px(px(12.))
+                .text_size(px(12.))
+                .font_weight(gpui_kit::FontWeight::NORMAL)
+            })
+            .collect();
+        h_flex().flex_wrap().gap(px(6.)).children(chips)
+    }
+
+    fn remove_key_button(&self, name: &str, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let armed = self.armed.as_deref() == Some(name);
+        let name = name.to_string();
+        let label = if armed { "Click again to remove the key for good" } else { "Remove key" };
+        actions().child(ui::button("remove-key", label, Tone::Danger, p, cx.listener(move |app, _, _, cx| app.remove_key(&name, cx))))
     }
 
     fn remove_key(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -154,6 +206,7 @@ impl CapsaApp {
             return;
         }
         self.armed = None;
+        self.selected = None;
         let result = self.hub.change(|v| {
             v.remove_key(name);
             Ok(())
@@ -174,71 +227,61 @@ impl CapsaApp {
                 self.hub.requests.dismiss(&name);
                 self.key_form.open = false;
                 self.key_form.error = None;
+                self.section = crate::app::Section::Keys;
+                self.selected = Some(Selected::Key(name));
             }
             Err(e) => self.key_form.error = Some(format!("{e:#}")),
         }
         cx.notify();
     }
-}
 
-fn rules_text(key: &Key) -> String {
-    let methods = if key.methods.is_empty() { "all methods".to_string() } else { key.methods.join(", ") };
-    let paths = if key.paths.is_empty() { "all paths".to_string() } else { key.paths.join(", ") };
-    let place = key.query.as_ref().map_or_else(|| format!("in header {}", key.header), |q| format!("in query parameter {q}"));
-    format!("{methods} on {paths}, key {place}")
-}
-
-impl CapsaApp {
-    fn key_editor(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
+    pub(crate) fn key_editor(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = Palette::of(cx.theme());
         let form = &self.key_form;
-        let title = if form.editing.is_some() { "Edit key" } else { "New key" };
-        let secret_hint = if form.editing.is_some() { "Leave empty to keep the stored key" } else { "Stored in the macOS Keychain, never shown again" };
-        let confirm_buttons: Vec<_> = Confirm::ALL.iter().map(|&c| confirm_button(c, form.confirm == c, cx)).collect();
+        let heading = if form.editing.is_some() { "Edit key" } else { "New key" };
+        let secret_hint = if form.editing.is_some() { "Leave empty to keep the stored key." } else { "Stored in the macOS Keychain. Capsa never shows it again." };
+        let confirm: Vec<_> = Confirm::ALL.iter().map(|&c| form_segment(c, form.confirm == c, &p, cx)).collect();
+        let fields = ui::panel(&p)
+            .child(ui::field("Name", Input::new(&form.name).small(), &p))
+            .child(ui::field("Upstream", Input::new(&form.upstream).small(), &p))
+            .child(ui::field("Secret", v_flex().gap_1().child(Input::new(&form.secret).small()).child(note(secret_hint, &p)), &p))
+            .child(ui::field("Header", h_flex().gap_2().child(div().flex_1().child(Input::new(&form.header).small())).child(div().flex_1().child(Input::new(&form.format).small())), &p))
+            .child(ui::field("Query", Input::new(&form.query).small(), &p))
+            .child(ui::field("Methods", Input::new(&form.methods).small(), &p))
+            .child(ui::field("Paths", Input::new(&form.paths).small(), &p))
+            .child(ui::field("Ask first", h_flex().child(ui::segments(&p).children(confirm)), &p).border_b_0());
         let error = form.error.clone();
-        ui::card(&theme).p_4().child(
-            v_flex()
-                .gap_3()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(ui::labelled("Name", Input::new(&form.name).small(), &theme))
-                .child(ui::labelled("Upstream", Input::new(&form.upstream).small(), &theme))
-                .child(ui::labelled("Secret", v_flex().gap_1().child(Input::new(&form.secret).small()).child(ui::muted(secret_hint, &theme).text_xs()), &theme))
-                .child(ui::labelled("Header", h_flex().gap_2().child(div().flex_1().child(Input::new(&form.header).small())).child(div().flex_1().child(Input::new(&form.format).small())), &theme))
-                .child(ui::labelled("Query parameter", Input::new(&form.query).small(), &theme))
-                .child(ui::labelled("Methods", Input::new(&form.methods).small(), &theme))
-                .child(ui::labelled("Paths", Input::new(&form.paths).small(), &theme))
-                .child(ui::labelled("Ask me first", h_flex().gap_1().children(confirm_buttons), &theme))
-                .when_some(error, |el, e| el.child(div().text_sm().text_color(ui::ink(ui::bad(), &theme)).child(e)))
-                .child(Self::key_editor_actions(cx)),
+        page().child(ui::title(heading, 32.)).child(fields).when_some(error, |el, e| el.child(div().text_color(ui::bad()).child(e))).child(
+            actions().child(ui::button("save-key", "Save key", Tone::Primary, &p, cx.listener(|app, _, _, cx| app.save_key(cx)))).child(ui::button(
+                "cancel-key",
+                "Cancel",
+                Tone::Plain,
+                &p,
+                cx.listener(|app, _, _, cx| {
+                    app.key_form.open = false;
+                    cx.notify();
+                }),
+            )),
         )
     }
-
-    fn key_editor_actions(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        h_flex()
-            .gap_2()
-            .justify_end()
-            .child(Button::new("cancel-key").small().ghost().label("Cancel").on_click(cx.listener(|app, _, _, cx| {
-                app.key_form.open = false;
-                cx.notify();
-            })))
-            .child(Button::new("save-key").small().primary().icon(IconName::Check).label("Save key").on_click(cx.listener(|app, _, _, cx| app.save_key(cx))))
-    }
 }
 
-fn confirm_button(confirm: Confirm, selected: bool, cx: &mut Context<CapsaApp>) -> impl IntoElement + use<> {
-    Button::new(SharedString::from(format!("confirm-{}", confirm.label())))
-        .small()
-        .with_variant(if selected { ButtonVariant::Primary } else { ButtonVariant::Secondary })
-        .label(confirm.label())
-        .tooltip(match confirm {
-            Confirm::Never => "Send every allowed request without asking",
-            Confirm::Writes => "Ask in Capsa before anything but GET, HEAD and OPTIONS",
-            Confirm::Always => "Ask in Capsa before every request",
-        })
-        .on_click(cx.listener(move |app, _, _, cx| {
+fn form_segment(confirm: Confirm, selected: bool, p: &Palette, cx: &mut Context<CapsaApp>) -> impl IntoElement + use<> {
+    ui::segment(
+        SharedString::from(format!("form-ask-{}", confirm.label())),
+        confirm.label(),
+        selected,
+        p,
+        cx.listener(move |app, _, _, cx| {
             app.key_form.confirm = confirm;
             cx.notify();
-        }))
+        }),
+    )
+}
+
+fn mask(secret: &str) -> String {
+    let tail: String = secret.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    if secret.chars().count() <= 12 { "\u{2022}".repeat(12) } else { format!("{}{tail}", "\u{2022}".repeat(12)) }
 }
 
 #[cfg(test)]
@@ -250,5 +293,11 @@ mod tests {
         assert_eq!(list("get, post\nDELETE", true), vec!["GET", "POST", "DELETE"]);
         assert_eq!(list(" /a , /b ", false), vec!["/a", "/b"]);
         assert!(list("  ", false).is_empty());
+    }
+
+    #[test]
+    fn mask_shows_only_the_last_four_of_a_long_key() {
+        assert_eq!(mask("ghp_0123456789abcdefa91f"), format!("{}a91f", "\u{2022}".repeat(12)));
+        assert_eq!(mask("short"), "\u{2022}".repeat(12));
     }
 }
