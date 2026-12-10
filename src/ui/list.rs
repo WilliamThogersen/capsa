@@ -2,7 +2,8 @@ use crate::app::{CapsaApp, Section, Selected};
 use crate::core::activity::{Entry, Outcome};
 use crate::core::now_ms;
 use crate::ui::{self, Palette, Tone};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement as _, Styled, div, px};
 
@@ -33,9 +34,26 @@ impl CapsaApp {
             Section::Clients => self.client_rows(&p, cx),
             Section::Requests | Section::Settings => self.request_rows(&p, cx),
         };
-        let body =
-            if rows.is_empty() { self.empty_list(&p).into_any_element() } else { div().id("list").flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).children(rows).into_any_element() };
-        v_flex().w(px(LIST_W)).flex_shrink_0().my(px(8.)).rounded_l(px(14.)).border_1().border_r_0().border_color(p.line).bg(p.list).overflow_hidden().child(self.list_header(&p, cx)).child(body)
+        let calls = matches!(self.section, Section::Ledger | Section::Refused);
+        let body = if rows.is_empty() {
+            self.empty_list(calls && self.filtering(cx), &p).into_any_element()
+        } else {
+            div().id("list").flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).children(rows).into_any_element()
+        };
+        let filters = calls.then(|| self.call_filters(&p, cx));
+        v_flex()
+            .w(px(LIST_W))
+            .flex_shrink_0()
+            .my(px(8.))
+            .rounded_l(px(14.))
+            .border_1()
+            .border_r_0()
+            .border_color(p.line)
+            .bg(p.list)
+            .overflow_hidden()
+            .child(self.list_header(&p, cx))
+            .children(filters)
+            .child(body)
     }
 
     fn list_header(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -77,7 +95,10 @@ impl CapsaApp {
         }
     }
 
-    fn empty_list(&self, p: &Palette) -> Div {
+    fn empty_list(&self, filtered: bool, p: &Palette) -> Div {
+        if filtered {
+            return ui::empty("No matching calls", "Try another search or key.", p);
+        }
         let (heading, detail) = match self.section {
             Section::Keys => ("No keys yet", "Add one, or let an agent ask for one."),
             Section::Ledger => ("No calls yet", "Calls show up here as they happen."),
@@ -115,14 +136,42 @@ impl CapsaApp {
             .collect()
     }
 
-    fn call_rows(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn section_calls(&self) -> Vec<Entry> {
         let refused_only = self.section == Section::Refused;
+        self.hub.activity.recent().into_iter().filter(|e| !refused_only || e.outcome != Outcome::Sent).collect()
+    }
+
+    fn search_text(&self, cx: &Context<Self>) -> String {
+        self.call_search.read(cx).value().trim().to_lowercase()
+    }
+
+    fn filtering(&self, cx: &Context<Self>) -> bool {
+        self.call_key.is_some() || !self.search_text(cx).is_empty()
+    }
+
+    fn call_filters(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let keys = keys_in(&self.section_calls());
+        let pick = |key: Option<String>| {
+            cx.listener(move |app: &mut Self, _, _, cx| {
+                app.call_key.clone_from(&key);
+                cx.notify();
+            })
+        };
+        let mut chips = ui::segments(p).child(ui::segment("chip-all", "All", self.call_key.is_none(), p, pick(None)));
+        for key in keys {
+            let selected = self.call_key.as_deref() == Some(key.as_str());
+            chips = chips.child(ui::segment(SharedString::from(format!("chip-{key}")), key.clone(), selected, p, pick(Some(key))));
+        }
+        v_flex().px(px(16.)).pb(px(10.)).gap(px(8.)).child(Input::new(&self.call_search).small()).child(div().id("chips").overflow_x_scroll().child(chips))
+    }
+
+    fn call_rows(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let now = now_ms();
-        self.hub
-            .activity
-            .recent()
+        let needle = self.search_text(cx);
+        let key = self.call_key.clone();
+        self.section_calls()
             .into_iter()
-            .filter(|e| !refused_only || e.outcome != Outcome::Sent)
+            .filter(|e| key.as_ref().is_none_or(|k| &e.key == k) && call_matches(e, &needle))
             .take(SHOWN)
             .enumerate()
             .map(|(ix, entry)| {
@@ -204,6 +253,34 @@ impl CapsaApp {
     }
 }
 
+const MAX_KEY_CHIPS: usize = 6;
+
+fn keys_in(entries: &[Entry]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for entry in entries {
+        if keys.len() >= MAX_KEY_CHIPS {
+            break;
+        }
+        if !entry.key.is_empty() && !keys.contains(&entry.key) {
+            keys.push(entry.key.clone());
+        }
+    }
+    keys
+}
+
+fn call_matches(entry: &Entry, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let status = match (entry.outcome, entry.status) {
+        (Outcome::Sent, Some(code)) => code.to_string(),
+        (Outcome::Sent, None) => "sent".to_string(),
+        (Outcome::Denied, _) => "refused".to_string(),
+        (Outcome::Failed, code) => format!("failed {}", code.map_or_default(|c| c.to_string())),
+    };
+    [entry.key.as_str(), entry.client.as_str(), entry.method.as_str(), entry.path.as_str(), status.as_str()].iter().any(|field| field.to_lowercase().contains(needle))
+}
+
 pub fn status_of(entry: &Entry, p: &Palette) -> (String, Hsla) {
     match (entry.outcome, entry.status) {
         (Outcome::Sent, Some(code)) if code < 400 => (code.to_string(), p.ink),
@@ -211,5 +288,46 @@ pub fn status_of(entry: &Entry, p: &Palette) -> (String, Hsla) {
         (Outcome::Sent, None) => ("sent".to_string(), p.ink),
         (Outcome::Denied, _) => ("Refused".to_string(), ui::bad()),
         (Outcome::Failed, _) => ("Failed".to_string(), ui::bad()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(key: &str, client: &str, outcome: Outcome, status: Option<u16>) -> Entry {
+        Entry {
+            at: 0,
+            client: client.into(),
+            key: key.into(),
+            method: "POST".into(),
+            path: "/v1/Chat".into(),
+            status,
+            outcome,
+            ms: 1,
+            note: String::new(),
+            query: String::new(),
+            request: String::new(),
+            response: String::new(),
+        }
+    }
+
+    #[test]
+    fn search_matches_key_client_method_path_and_status() {
+        let sent = entry("openai", "Claude Code", Outcome::Sent, Some(429));
+        assert!(call_matches(&sent, ""));
+        assert!(call_matches(&sent, "open"));
+        assert!(call_matches(&sent, "claude"));
+        assert!(call_matches(&sent, "post"));
+        assert!(call_matches(&sent, "v1/chat"));
+        assert!(call_matches(&sent, "429"));
+        assert!(!call_matches(&sent, "github"));
+        assert!(call_matches(&entry("a", "b", Outcome::Denied, None), "refused"));
+    }
+
+    #[test]
+    fn key_chips_are_distinct_and_capped() {
+        let entries: Vec<Entry> = ["a", "b", "a", "c", "d", "e", "f", "g", "h"].iter().map(|k| entry(k, "x", Outcome::Sent, Some(200))).collect();
+        assert_eq!(keys_in(&entries), vec!["a", "b", "c", "d", "e", "f"]);
     }
 }
