@@ -15,6 +15,7 @@ impl CapsaApp {
     pub(crate) fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Palette::of(cx.theme());
         let body = page()
+            .mx_auto()
             .child(ui::title("Settings", 32.))
             .child(section("General", self.general_panel(&p, cx), &p))
             .child(section("Connected apps", self.apps_panel(&p, cx), &p))
