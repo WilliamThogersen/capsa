@@ -2,6 +2,7 @@ pub mod approvals;
 pub mod clients;
 pub mod connect;
 pub mod detail;
+pub mod guide;
 pub mod keys;
 pub mod ledger;
 pub mod list;
