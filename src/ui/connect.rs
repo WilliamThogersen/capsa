@@ -30,9 +30,7 @@ impl CapsaApp {
             .child(section("Agents", note("Connect Claude Code, Claude Desktop or Cursor under Settings. They get Capsa as an MCP server with no keys; allow keys per client.", &p), &p))
             .child(section("Programs", snippet("snippet-run", RUN, "Sets ANTHROPIC_BASE_URL, OPENAI_BASE_URL, CAPSA_<KEY>_URL and the API key variables. Needs CAPSA_TOKEN.", &p), &p))
             .child(section("Terminal", snippet("snippet-call", CALL, "JSON in, JSON out. Needs CAPSA_TOKEN.", &p), &p))
-            .when_some(self.gateway_error.clone(), |el, e| {
-                el.child(note(format!("{e}. Change the port under Settings and restart Capsa."), &p).text_color(ui::bad()))
-            })
+            .when_some(self.gateway_error.clone(), |el, e| el.child(note(format!("{e}. Change the port under Settings and restart Capsa."), &p).text_color(ui::bad())))
     }
 
     pub fn connect_target(&mut self, target: Target, cx: &mut Context<Self>) {
