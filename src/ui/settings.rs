@@ -48,7 +48,20 @@ impl CapsaApp {
             app.login = login::enabled();
             app.flash(result, cx);
         }));
-        ui::panel(p).child(ui::field("Theme", h_flex().child(ui::segments(p).children(themes)), p)).child(ui::field("Open at login", h_flex().justify_end().child(login), p).border_b_0())
+        let notifications = Switch::new("notifications").checked(self.settings.notifications).on_click(cx.listener(|app, on: &bool, _, cx| {
+            app.settings.notifications = *on;
+            let result = app.settings.save(&app.dir);
+            app.flash(result, cx);
+        }));
+        v_flex()
+            .gap(px(8.))
+            .child(
+                ui::panel(p)
+                    .child(ui::field("Theme", h_flex().child(ui::segments(p).children(themes)), p))
+                    .child(ui::field("Open at login", h_flex().justify_end().child(login), p))
+                    .child(ui::field("Notifications", h_flex().justify_end().child(notifications), p).border_b_0()),
+            )
+            .child(note("Notifications let you allow or deny a call without opening Capsa. When they are off, Capsa brings its window forward instead.", p))
     }
 
     fn apps_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {

@@ -66,3 +66,9 @@ launching it.
 - `settings.json` (port, appearance) is the only setting the app writes. Open at login is the LaunchAgent
   `~/Library/LaunchAgents/app.capsa.plist` itself, so `scripts/install.sh` and the Settings switch agree on one file.
 - The theme defaults to Light: the design was drawn light. System follows macOS.
+- Approval notifications use `UNUserNotificationCenter` through `mac-usernotifications`, which needs a bundle id
+  (`~/Applications/Capsa.app`, ad-hoc signed is enough) and crashes without one, so `app/notify.rs` checks
+  `check_bundle` first and sends nothing under `cargo run`. Each notification waits on its own thread for at most
+  the 2 minutes an approval lives; answered or expired approvals have their notification withdrawn, and a late
+  click answers an id that is gone, which does nothing. Dismissing a notification is not a Deny. While
+  notifications are on and allowed, a new approval does not pull the window forward.

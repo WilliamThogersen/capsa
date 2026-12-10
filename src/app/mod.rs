@@ -1,6 +1,7 @@
 mod assets;
 pub mod login;
 mod menu_bar;
+mod notify;
 
 use crate::connect::{self, Target};
 use crate::core::activity::Entry;
@@ -64,6 +65,7 @@ pub struct CapsaApp {
     seen: u64,
     seen_waiting: usize,
     menu_bar: Option<menu_bar::MenuBar>,
+    notifier: notify::Notifier,
     appearance: Option<Subscription>,
 }
 
@@ -112,6 +114,7 @@ impl CapsaApp {
         })
         .detach();
         Self {
+            notifier: notify::Notifier::new(Arc::clone(&start.hub)),
             hub: start.hub,
             section: Section::Keys,
             selected: None,
@@ -161,15 +164,17 @@ impl CapsaApp {
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let clicks = self.menu_bar.as_ref().map_or_else(Vec::new, menu_bar::MenuBar::clicks);
-        for click in clicks {
+        for click in menu_bar::clicks() {
             match click {
                 menu_bar::Click::Open => Self::bring_forward(window, cx),
                 menu_bar::Click::Quit => cx.quit(),
+                menu_bar::Click::Answer(id, allow) => self.hub.approvals.answer(id, allow),
             }
         }
-        let waiting = self.hub.approvals.waiting().len();
-        if waiting > self.seen_waiting {
+        let asks = self.hub.approvals.waiting();
+        self.notifier.update(&asks, self.settings.notifications);
+        let waiting = asks.len();
+        if waiting > self.seen_waiting && !self.notifier.reaches_user(self.settings.notifications) {
             Self::bring_forward(window, cx);
         }
         self.seen_waiting = waiting;
@@ -177,7 +182,7 @@ impl CapsaApp {
             cx.notify();
         }
         if let Some(bar) = self.menu_bar.as_mut() {
-            bar.show(waiting, self.hub.requests.list().len());
+            bar.show(&self.hub);
         }
         let revision = self.hub.revision();
         if revision != self.seen {
