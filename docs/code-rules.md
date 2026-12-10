@@ -35,6 +35,7 @@ No `//`, `/* */` or `///` in Rust. Names carry the what; the why lives in `CLAUD
 | `gateway::http::read_request` reading the head | At most `MAX_HEAD` bytes, each turn reads at least one byte |
 | `gateway::http::read_chunked` | At most `MAX_BODY` bytes, each turn reads at least one line |
 | `core::redact::RedactingReader::next_chunk` | Ends at the end of the upstream body, capped at `MAX_RESPONSE`, and the upstream call has `TOTAL_TIMEOUT` |
+| `gateway::preview::hide_tokens` | Each turn drops at least the token prefix from what is left of a preview of at most 2 KB |
 | `app` poll loop | Ends when the window's view is gone |
 
 ## Caps on outside input (rule 3)
