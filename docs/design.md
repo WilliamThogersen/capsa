@@ -56,7 +56,8 @@ outside this Mac and does nothing its keys do not allow, so it is fine for an ag
 3. Path: decoded once, no `..`, no encoded `.`, `/`, `\` or `%`; must start with one of the key's path prefixes.
 4. Method: in the key's methods. When a key has method or confirm rules, `X-HTTP-Method-Override` and friends are
    refused.
-5. Confirm: the request waits for Allow or Deny in the app, at most 2 minutes, then it is denied.
+5. Confirm: the request waits for Allow or Deny in the app, a notification or the menu bar item, at most 2 minutes,
+   then it is denied.
 
 Then the request goes to the upstream with the key added, without redirects, without proxy environment variables,
 with `Accept-Encoding: identity` so the response can be scanned. The secret is replaced with `[capsa:<key>]` in
