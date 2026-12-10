@@ -1,0 +1,140 @@
+use super::*;
+use crate::core::vault::{Confirm, Memory, Vault};
+use std::io::{Read as _, Write as _};
+
+const SECRET: &str = "real-secret-42";
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn fake_upstream() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let request = http::read_request(&mut stream).unwrap();
+            let body = serde_json::json!({
+                "auth": request.header("authorization"),
+                "path": request.target,
+                "method": request.method,
+                "echo": format!("you sent {SECRET}"),
+            });
+            http::write_json(&mut stream, 200, &body).unwrap();
+        }
+    });
+    port
+}
+
+fn hub_with(confirm: Confirm, paths: Vec<String>) -> (Arc<Hub>, String) {
+    let upstream = fake_upstream();
+    let hub = Arc::new(Hub::new(Vault::default(), Box::new(Memory::default()), None, free_port()));
+    let key = Key {
+        name: "demo".into(),
+        upstream: format!("http://127.0.0.1:{upstream}"),
+        secret: SECRET.into(),
+        header: "Authorization".into(),
+        format: "Bearer {}".into(),
+        query: None,
+        methods: Vec::new(),
+        paths,
+        confirm,
+        created_at: 0,
+    };
+    hub.change(|v| v.put_key(key, None)).unwrap();
+    let token = hub.change(|v| v.add_client("test", vec!["demo".into()], 0)).unwrap();
+    start(Arc::clone(&hub)).unwrap();
+    (hub, token)
+}
+
+fn call(hub: &Hub, method: &str, path: &str, token: Option<&str>) -> (u16, String) {
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).proxy(None).build().into();
+    let url = format!("http://127.0.0.1:{}{path}", hub.port);
+    let mut request = ureq::http::Request::builder().method(method).uri(url);
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let mut response = agent.run(request.body(ureq::SendBody::none()).unwrap()).unwrap();
+    (response.status().as_u16(), response.body_mut().read_to_string().unwrap())
+}
+
+fn raw(hub: &Hub, head: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", hub.port)).unwrap();
+    stream.write_all(head.as_bytes()).unwrap();
+    let mut out = String::new();
+    stream.read_to_string(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn a_known_client_reaches_the_upstream_with_the_real_key() {
+    let (hub, token) = hub_with(Confirm::Never, Vec::new());
+    let (status, body) = call(&hub, "GET", "/demo/v1/items?x=1", Some(&token));
+    assert_eq!(status, 200);
+    assert!(body.contains("\"auth\": \"Bearer [capsa:demo]\""), "{body}");
+    assert!(body.contains("\"path\": \"/v1/items?x=1\""), "{body}");
+    assert!(body.contains("you sent [capsa:demo]"));
+    assert!(!body.contains(SECRET));
+    let entry = hub.activity.recent().into_iter().next().unwrap();
+    assert_eq!((entry.client.as_str(), entry.status, entry.outcome), ("test", Some(200), Outcome::Sent));
+}
+
+#[test]
+fn unknown_or_missing_tokens_are_refused() {
+    let (hub, _) = hub_with(Confirm::Never, Vec::new());
+    assert_eq!(call(&hub, "GET", "/demo/x", None).0, 401);
+    assert_eq!(call(&hub, "GET", "/demo/x", Some("capsa_0000")).0, 401);
+    assert_eq!(hub.activity.recent().first().unwrap().outcome, Outcome::Denied);
+}
+
+#[test]
+fn rules_of_the_key_are_enforced() {
+    let (hub, token) = hub_with(Confirm::Never, vec!["/v1/items".into()]);
+    assert_eq!(call(&hub, "GET", "/demo/v1/items/3", Some(&token)).0, 200);
+    assert_eq!(call(&hub, "GET", "/demo/v1/admin", Some(&token)).0, 403);
+    assert_eq!(call(&hub, "GET", "/demo/v1/items/%2e%2e/admin", Some(&token)).0, 403);
+    assert_eq!(call(&hub, "GET", "/other/x", Some(&token)).0, 404);
+}
+
+#[test]
+fn a_confirmed_key_waits_for_an_answer() {
+    let (hub, token) = hub_with(Confirm::Writes, Vec::new());
+    assert_eq!(call(&hub, "GET", "/demo/x", Some(&token)).0, 200);
+    let answering = Arc::clone(&hub);
+    let answerer = std::thread::spawn(move || {
+        let ask = (0..500).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            answering.approvals.waiting().into_iter().next()
+        });
+        let ask = ask.unwrap();
+        assert_eq!((ask.method.as_str(), ask.url.as_str()), ("POST", "/x"));
+        answering.approvals.answer(ask.id, false);
+    });
+    assert_eq!(call(&hub, "POST", "/demo/x", Some(&token)).0, 403);
+    answerer.join().unwrap();
+}
+
+#[test]
+fn web_pages_and_foreign_hosts_are_refused() {
+    let (hub, token) = hub_with(Confirm::Never, Vec::new());
+    let port = hub.port;
+    let from_page = raw(&hub, &format!("GET /demo/x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nCapsa-Token: {token}\r\n\r\n"));
+    assert!(from_page.starts_with("HTTP/1.1 403"), "{from_page}");
+    let rebound = raw(&hub, &format!("GET /demo/x HTTP/1.1\r\nHost: evil.example:{port}\r\nCapsa-Token: {token}\r\n\r\n"));
+    assert!(rebound.starts_with("HTTP/1.1 421"), "{rebound}");
+}
+
+#[test]
+fn control_paths_answer_without_secrets() {
+    let (hub, token) = hub_with(Confirm::Never, Vec::new());
+    let status = call(&hub, "GET", "/_capsa/status", None);
+    assert_eq!(status.0, 200);
+    let keys = raw(&hub, &format!("GET /_capsa/keys HTTP/1.1\r\nHost: localhost:{}\r\nCapsa-Token: {token}\r\n\r\n", hub.port));
+    assert!(keys.contains("\"baseUrl\""), "{keys}");
+    assert!(!keys.contains(SECRET));
+    let body = r#"{"name":"github","upstream":"https://api.github.com","why":"PRs"}"#;
+    let asked = raw(&hub, &format!("POST /_capsa/requests HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", hub.port, body.len()));
+    assert!(asked.starts_with("HTTP/1.1 202"), "{asked}");
+    assert_eq!(hub.requests.list().first().unwrap().name, "github");
+}

@@ -1,0 +1,51 @@
+# Capsa
+
+Local key gateway for macOS in Rust with GPUI (gpui-kit 0.12), built in the style of Loqui
+(`~/Developer/loqui`). See `README.md` for what it does, `docs/design.md` for how requests are checked, and
+`docs/code-rules.md` for the code rules. Follow those rules. Capsa has nothing to do with toolbox (`tb`): no import,
+no compatibility, no shared names.
+
+## Build and check
+
+```sh
+scripts/check.sh            # cargo fmt --check, clippy -D warnings, cargo test, no-comments check
+cargo build
+```
+
+Build with Xcode's SDK: set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` first, then
+`SDKROOT=$(xcrun --sdk macosx --show-sdk-path)`. With the Command Line Tools SDK the linker fails with
+`tapi error: unknown architecture` (`arm64e.x1`). `check.sh` does not build the binary: run `cargo build` before
+launching it.
+
+## Layout
+
+- `core/`: the vault (keys, clients, Keychain), rules, redaction, activity log, approvals, key requests, and `Hub`,
+  the shared state the gateway and the app both hold.
+- `gateway/`: a small HTTP/1.1 server on std `TcpListener` and `httparse`, one thread per connection, one request per
+  connection (`Connection: close`). Upstream calls go through `ureq`.
+- `app/` and `ui/`: the GPUI window, menu bar item and pages.
+- `cli.rs`: the commands that talk to a running app over `/_capsa/...`.
+
+## Why the code is the way it is
+
+- The gateway has its own HTTP server instead of tiny_http: tiny_http's chunked writer buffers 8 KB before it sends,
+  which holds back server-sent events from LLM APIs. Capsa writes and flushes each chunk as it arrives.
+- Redaction holds back only the tail of a chunk that could be the start of the secret (`Redactor::partial_tail`), so
+  a streamed response is not delayed unless a secret could be split across chunks.
+- Upstream requests send `Accept-Encoding: identity`, so the body can be scanned for the secret. ureq's own
+  `User-Agent` and `Accept-Encoding` are off, redirects are off, and proxy environment variables are ignored.
+- Everything that decides what may happen (keys, rules, client token hashes) is one Keychain item. Files in
+  Application Support hold only the activity log, key requests and the port, which a program could edit without
+  gaining anything.
+- Requests with an `Origin` header are refused, so a web page cannot use the gateway. The `Host` header must be
+  `127.0.0.1`, `localhost` or `[::1]` with Capsa's port, against DNS rebinding.
+- The client token is found in `Capsa-Token`, in the key's own header or query parameter, or in any header value that
+  holds a `capsa_` token. That lets an SDK send it as its API key, and gives a missing key a 404 with a hint instead
+  of a 401.
+- `POST /_capsa/requests` needs `Content-Type: application/json`, which a web page cannot send without a CORS
+  preflight that Capsa never answers.
+- Icons that gpui-kit's built-in assets do not carry are copied from the Lucide set in gpui-kit-assets into
+  `assets/icons` and served by `app/assets.rs`. Add the SVG there when using a new `IconName`, and its name to the
+  test in that file.
+- `let _ =` is used for writes to a client connection that may already be closed, for socket timeouts, and for
+  appending to the activity log and saving key requests: losing one of those does not change what is allowed.
