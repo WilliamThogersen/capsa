@@ -1,6 +1,6 @@
 use crate::core::activity::{PREVIEW_BYTES, preview};
 use crate::core::redact::Redactor;
-use crate::core::vault::{Key, TOKEN_PREFIX};
+use crate::core::vault::TOKEN_PREFIX;
 
 const HIDDEN_TOKEN: &str = "[capsa:token]";
 
@@ -22,12 +22,11 @@ impl Capture {
     }
 }
 
-pub fn body(key: Option<&Key>, body: &[u8]) -> String {
+pub fn body(redactor: Option<Redactor>, body: &[u8]) -> String {
     let head = body.get(..PREVIEW_BYTES * 2).unwrap_or(body);
     let more = head.len() < body.len();
-    let shown = match key {
-        Some(key) => {
-            let mut redactor = Redactor::new(&key.secret, &key.name);
+    let shown = match redactor {
+        Some(mut redactor) => {
             let mut out = redactor.feed(head);
             if !more {
                 out.extend(redactor.finish());
@@ -39,8 +38,8 @@ pub fn body(key: Option<&Key>, body: &[u8]) -> String {
     hide_tokens(&preview(&shown, more, body.len()))
 }
 
-pub fn text(key: Option<&Key>, value: &str) -> String {
-    let redacted = key.map_or_else(|| value.to_string(), |key| Redactor::new(&key.secret, &key.name).text(value));
+pub fn text(redactor: Option<Redactor>, value: &str) -> String {
+    let redacted = redactor.map_or_else(|| value.to_string(), |mut redactor| redactor.text(value));
     hide_tokens(&preview(redacted.as_bytes(), false, redacted.len()))
 }
 

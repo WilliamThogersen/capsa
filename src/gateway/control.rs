@@ -64,11 +64,17 @@ fn ask_for_key(hub: &Hub, request: &Incoming, w: &mut impl Write) -> std::io::Re
     let parsed: Result<KeyRequest, _> = serde_json::from_slice(&request.body);
     let incoming = match parsed {
         Ok(incoming) => incoming,
-        Err(e) => return http::write_error(w, 400, &format!("expected {{\"name\", \"upstream\", \"why\"}}: {e}")),
+        Err(e) => return http::write_error(w, 400, &format!("expected {{\"name\", \"upstream\", \"why\", ...}}: {e}")),
     };
     let name = incoming.name.clone();
-    match hub.requests.add(incoming, now_ms()) {
-        Ok(()) => http::write_json(w, 202, &json!({ "requested": name, "next": "Ask the user to add the key in the Capsa app, under Requests." })),
+    let token = request.header("capsa-token").or_else(|| request.header("authorization")).and_then(find_token);
+    let client = token.and_then(|t| hub.vault().client_by_token(t).map(|c| c.name.clone())).unwrap_or_default();
+    match hub.requests.add(incoming, &client, now_ms()) {
+        Ok(()) => http::write_json(
+            w,
+            202,
+            &json!({ "requested": name, "next": "Capsa shows the setup to the user, who pastes the key and allows it for you. Tell the user to look at Capsa, then call list_keys again." }),
+        ),
         Err(e) => http::write_error(w, 400, &format!("{e:#}")),
     }
 }

@@ -45,6 +45,9 @@ No `//`, `/* */` or `///` in Rust. Names carry the what; the why lives in `CLAUD
 | Request head | 64 KB, 100 headers |
 | Request body | 32 MB |
 | Response body | 4 GB, 30 minutes per call, 15 s to connect |
+| Token endpoint answer | 64 KB, 15 s per fetch, access token at most 8 KB |
+| Cached access tokens | One per key, so at most 200 |
+| Secrets in one redactor | 4 (client secret and access token, each in four encodings) |
 | Connections at once | 64 |
 | Requests waiting for an answer | 20, each at most 2 minutes |
 | Notifications waiting for a click | 40 threads, each at most 2 minutes |

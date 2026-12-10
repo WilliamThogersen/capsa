@@ -57,6 +57,11 @@ launching it.
   send the Capsa token there. Presets exist only for SDKs whose base URL variable sends them to Capsa.
 - Connecting an agent from the app makes a client with no keys: least privilege, the user switches keys on.
   Connecting is only possible from the app, never from the CLI, so an agent cannot mint its own client.
+- Client-credentials keys (Shopware) fetch an access token in `gateway/oauth.rs` and cache it per key name with a
+  hash of token URL, client ID, secret and format, so editing a key never reuses an old token. A 401 drops the cached
+  token but is not retried: a retry would resend a body that may not be safe to send twice.
+- `Redactor` takes up to four secrets, so a client-credentials key hides both the client secret and the access
+  token. Request previews are redacted with the cached token too, in case a caller echoes it back.
 - Claude Code's MCP entry is written with `claude mcp add -s user`, not by editing `~/.claude.json`, which Claude
   Code rewrites while it runs.
 - The UI font for keys, paths and labels is Menlo: SF Mono is not a public font family, so GPUI cannot load it by
