@@ -37,9 +37,16 @@ pub fn probe(key: &Key) -> Probed {
     }
     let request = Incoming { method: probe.method.to_string(), target: probe.path.to_string(), headers, body: probe.body.map_or_default(|b| b.as_bytes().to_vec()) };
     let started = Instant::now();
-    let result = Upstream::new().send(key, &request, probe.path);
+    let upstream = Upstream::new();
+    let (credential, result) = match upstream.credential(key) {
+        Ok(credential) => {
+            let result = upstream.send(key, &credential, &request, probe.path);
+            (credential, result)
+        }
+        Err(e) => (String::new(), Err(e)),
+    };
     let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let mut redactor = Redactor::new(&key.secret, &key.name);
+    let mut redactor = Redactor::new(&[&key.secret, &credential], &key.name);
     let (status, body) = match result {
         Ok(response) => {
             let status = response.status().as_u16();

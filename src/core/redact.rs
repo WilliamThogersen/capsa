@@ -2,6 +2,7 @@ use base64::Engine as _;
 use std::io::Read;
 
 const READ_CHUNK: usize = 16 * 1024;
+const MAX_SECRETS: usize = 4;
 
 pub struct Redactor {
     needles: Vec<Vec<u8>>,
@@ -10,20 +11,17 @@ pub struct Redactor {
 }
 
 impl Redactor {
-    pub fn new(secret: &str, key_name: &str) -> Self {
-        let encodings = [
-            secret.to_string(),
-            base64::engine::general_purpose::STANDARD.encode(secret),
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(secret),
-            percent_encoding::utf8_percent_encode(secret, percent_encoding::NON_ALPHANUMERIC).to_string(),
-        ];
+    pub fn new(secrets: &[&str], key_name: &str) -> Self {
         let mut needles: Vec<Vec<u8>> = Vec::new();
-        for encoded in encodings {
-            let bytes = encoded.into_bytes();
-            if !bytes.is_empty() && !needles.contains(&bytes) {
-                needles.push(bytes);
+        for secret in secrets.iter().filter(|s| !s.is_empty()).take(MAX_SECRETS) {
+            for encoded in encodings(secret) {
+                let bytes = encoded.into_bytes();
+                if !bytes.is_empty() && !needles.contains(&bytes) {
+                    needles.push(bytes);
+                }
             }
         }
+        needles.sort_by_key(|n| std::cmp::Reverse(n.len()));
         Self { needles, replacement: format!("[capsa:{key_name}]").into_bytes(), pending: Vec::new() }
     }
 
@@ -60,6 +58,15 @@ impl Redactor {
         let most = longest.saturating_sub(1).min(self.pending.len());
         (1..=most).rev().find(|&k| self.pending.get(self.pending.len() - k..).is_some_and(|tail| self.needles.iter().any(|n| n.starts_with(tail)))).unwrap_or(0)
     }
+}
+
+fn encodings(secret: &str) -> [String; 4] {
+    [
+        secret.to_string(),
+        base64::engine::general_purpose::STANDARD.encode(secret),
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(secret),
+        percent_encoding::utf8_percent_encode(secret, percent_encoding::NON_ALPHANUMERIC).to_string(),
+    ]
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -140,7 +147,7 @@ mod tests {
     const SECRET: &str = "sk-live-abc123XYZ";
 
     fn all(chunks: &[&[u8]]) -> String {
-        let mut r = Redactor::new(SECRET, "openai");
+        let mut r = Redactor::new(&[SECRET], "openai");
         let mut out = Vec::new();
         for c in chunks {
             out.extend(r.feed(c));
@@ -168,7 +175,7 @@ mod tests {
 
     #[test]
     fn text_without_a_partial_secret_is_not_held_back() {
-        let mut r = Redactor::new(SECRET, "openai");
+        let mut r = Redactor::new(&[SECRET], "openai");
         assert_eq!(r.feed(b"data: {\"x\":1}\n\n"), b"data: {\"x\":1}\n\n");
         assert_eq!(r.feed(b"tail sk-"), b"tail ");
         assert_eq!(r.finish(), b"sk-");
@@ -177,9 +184,26 @@ mod tests {
     #[test]
     fn the_reader_streams_redacted_bytes() {
         let body = format!("{{\"token\":\"{SECRET}\"}}");
-        let mut reader = RedactingReader::new(body.as_bytes(), Redactor::new(SECRET, "k"));
+        let mut reader = RedactingReader::new(body.as_bytes(), Redactor::new(&[SECRET], "k"));
         let mut out = String::new();
         reader.read_to_string(&mut out).unwrap();
         assert_eq!(out, "{\"token\":\"[capsa:k]\"}");
+    }
+
+    #[test]
+    fn several_secrets_are_replaced_even_when_split() {
+        let mut r = Redactor::new(&[SECRET, "eyJaccess.token", "", "xyz-77"], "shop");
+        let mut out = r.feed(b"id xyz-77, token eyJacc");
+        assert_eq!(out, b"id [capsa:shop], token ");
+        out.extend(r.feed(b"ess.token and sk-live-abc1"));
+        out.extend(r.feed(b"23XYZ"));
+        out.extend(r.finish());
+        assert_eq!(String::from_utf8(out).unwrap(), "id [capsa:shop], token [capsa:shop] and [capsa:shop]");
+    }
+
+    #[test]
+    fn at_most_four_secrets_are_kept() {
+        let mut r = Redactor::new(&["one1", "two2", "three3", "four4", "five5"], "k");
+        assert_eq!(r.text("one1 four4 five5"), "[capsa:k] [capsa:k] five5");
     }
 }

@@ -125,6 +125,7 @@ impl KeyForm {
             methods: list(&value(&self.methods), true),
             paths: list(&value(&self.paths), false),
             confirm: self.confirm,
+            auth: old.map_or_default(|k| k.auth.clone()),
             created_at: old.map_or_else(now_ms, |k| k.created_at),
         })
     }
