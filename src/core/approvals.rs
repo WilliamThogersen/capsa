@@ -100,6 +100,23 @@ mod tests {
     }
 
     #[test]
+    fn a_late_answer_to_a_settled_request_changes_nothing() {
+        let approvals = Arc::new(Approvals::default());
+        let asker = Arc::clone(&approvals);
+        let handle = std::thread::spawn(move || asker.ask("c", "k", "POST", "/x", 0, Duration::from_secs(5)));
+        let ask = (0..500).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            approvals.waiting().into_iter().next()
+        });
+        let id = ask.unwrap().id;
+        approvals.answer(id, false);
+        approvals.answer(id, true);
+        assert_eq!(handle.join().unwrap(), Answer::Denied);
+        approvals.answer(id + 1, true);
+        assert!(approvals.waiting().is_empty());
+    }
+
+    #[test]
     fn no_answer_is_a_no() {
         let approvals = Approvals::default();
         assert_eq!(approvals.ask("c", "k", "POST", "/x", 0, Duration::from_millis(10)), Answer::TimedOut);

@@ -46,6 +46,7 @@ No `//`, `/* */` or `///` in Rust. Names carry the what; the why lives in `CLAUD
 | Response body | 4 GB, 30 minutes per call, 15 s to connect |
 | Connections at once | 64 |
 | Requests waiting for an answer | 20, each at most 2 minutes |
+| Notifications waiting for a click | 40 threads, each at most 2 minutes |
 | Keys, clients | 200 keys, 100 clients |
 | Key requests | 50, the reason cut to 500 characters |
 | Activity | 500 in memory, the file rotated at 2 MB |
