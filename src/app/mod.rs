@@ -1,18 +1,20 @@
 mod assets;
+pub mod login;
 mod menu_bar;
 
 use crate::connect::{self, Target};
-use crate::core::Hub;
 use crate::core::activity::Entry;
+use crate::core::{Appearance, Hub, Settings};
 use crate::ui;
 use crate::ui::keys::KeyForm;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, KeyBinding, ParentElement, Render, StatefulInteractiveElement as _, Styled, Subscription, TitlebarOptions, Window,
     WindowBounds, WindowOptions, actions, div, point, px, size,
 };
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,6 +30,7 @@ pub enum Section {
     Refused,
     Clients,
     Requests,
+    Settings,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -44,6 +47,10 @@ pub struct CapsaApp {
     pub section: Section,
     pub selected: Option<Selected>,
     pub connected: Vec<Target>,
+    pub dir: PathBuf,
+    pub settings: Settings,
+    pub port_input: Entity<InputState>,
+    pub login: bool,
     pub offset: time::UtcOffset,
     pub gateway_error: Option<String>,
     pub notice: Option<String>,
@@ -57,7 +64,15 @@ pub struct CapsaApp {
     appearance: Option<Subscription>,
 }
 
-pub fn run(hub: Arc<Hub>, gateway_error: Option<String>, offset: time::UtcOffset) {
+pub struct Start {
+    pub hub: Arc<Hub>,
+    pub gateway_error: Option<String>,
+    pub offset: time::UtcOffset,
+    pub dir: PathBuf,
+    pub settings: Settings,
+}
+
+pub fn run(start: Start) {
     gpui_kit::application().with_assets(assets::CapsaAssets).run(move |cx| {
         gpui_kit::init(cx);
         Theme::sync_system_appearance(None, cx);
@@ -71,7 +86,7 @@ pub fn run(hub: Arc<Hub>, gateway_error: Option<String>, offset: time::UtcOffset
             ..Default::default()
         };
         let opened = gpui_kit::open_window(options, cx, |window, cx| {
-            let view = cx.new(|cx| CapsaApp::new(hub, gateway_error, offset, window, cx));
+            let view = cx.new(|cx| CapsaApp::new(start, window, cx));
             view.update(cx, |app, cx| app.attach(window, cx));
             view
         });
@@ -84,14 +99,19 @@ pub fn run(hub: Arc<Hub>, gateway_error: Option<String>, offset: time::UtcOffset
 }
 
 impl CapsaApp {
-    fn new(hub: Arc<Hub>, gateway_error: Option<String>, offset: time::UtcOffset, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let port = start.settings.port.to_string();
         Self {
-            hub,
+            hub: start.hub,
             section: Section::Keys,
             selected: None,
             connected: Vec::new(),
-            offset,
-            gateway_error,
+            dir: start.dir,
+            settings: start.settings,
+            port_input: cx.new(|cx| InputState::new(window, cx).default_value(port)),
+            login: login::enabled(),
+            offset: start.offset,
+            gateway_error: start.gateway_error,
             notice: None,
             key_form: KeyForm::new(window, cx),
             client_name: cx.new(|cx| InputState::new(window, cx).placeholder("Claude Code")),
@@ -106,7 +126,8 @@ impl CapsaApp {
 
     fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_connected();
-        self.appearance = Some(cx.observe_window_appearance(window, |_, window, cx| Theme::sync_system_appearance(Some(window), cx)));
+        self.apply_appearance(window, cx);
+        self.appearance = Some(cx.observe_window_appearance(window, |app, window, cx| app.apply_appearance(window, cx)));
         match menu_bar::MenuBar::new() {
             Ok(bar) => self.menu_bar = Some(bar),
             Err(e) => self.notice = Some(format!("The menu bar item could not be added: {e:#}")),
@@ -173,6 +194,14 @@ impl CapsaApp {
         cx.notify();
     }
 
+    pub fn apply_appearance(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.settings.appearance {
+            Appearance::System => Theme::sync_system_appearance(Some(window), cx),
+            Appearance::Light => Theme::change(ThemeMode::Light, Some(window), cx),
+            Appearance::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
+        }
+    }
+
     pub fn refresh_connected(&mut self) {
         self.connected = Target::ALL.into_iter().filter(|&t| connect::is_connected(t)).collect();
     }
@@ -188,7 +217,25 @@ impl Render for CapsaApp {
         let theme = cx.theme().clone();
         let p = ui::Palette::of(&theme);
         let notice = self.notice.clone();
-        let detail = v_flex()
+        let main = if self.section == Section::Settings {
+            self.render_settings(cx).into_any_element()
+        } else {
+            h_flex().flex_1().min_w_0().items_stretch().child(self.render_list(cx)).child(self.render_detail_column(&p, cx)).into_any_element()
+        };
+        div()
+            .size_full()
+            .relative()
+            .bg(p.canvas)
+            .text_color(p.ink)
+            .text_size(px(13.))
+            .child(h_flex().size_full().items_stretch().child(self.render_sidebar(cx)).child(main))
+            .when_some(notice, |el, text| el.child(ui::approvals::notice(text, &p, cx)))
+    }
+}
+
+impl CapsaApp {
+    fn render_detail_column(&mut self, p: &ui::Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        v_flex()
             .flex_1()
             .min_w_0()
             .my(px(8.))
@@ -200,14 +247,6 @@ impl Render for CapsaApp {
             .overflow_hidden()
             .child(ui::drag_region("drag-detail").h(px(14.)).w_full().flex_shrink_0())
             .child(self.render_approvals(cx))
-            .child(div().id("detail").flex_1().min_h_0().overflow_y_scroll().child(self.render_detail(cx)));
-        div()
-            .size_full()
-            .relative()
-            .bg(p.canvas)
-            .text_color(p.ink)
-            .text_size(px(13.))
-            .child(h_flex().size_full().items_stretch().child(self.render_sidebar(cx)).child(self.render_list(cx)).child(detail))
-            .when_some(notice, |el, text| el.child(ui::approvals::notice(text, &p, cx)))
+            .child(div().id("detail").flex_1().min_h_0().overflow_y_scroll().child(self.render_detail(cx)))
     }
 }

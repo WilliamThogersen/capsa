@@ -7,8 +7,8 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{ClipboardItem, Context, IntoElement, ParentElement, SharedString, Styled, px};
 
-const RUN: &str = "capsa run -- python summarize.py";
-const CALL: &str = "capsa call github /user";
+pub const RUN: &str = "capsa run -- <command>";
+pub const CALL: &str = "capsa call github /user";
 
 impl CapsaApp {
     pub(crate) fn welcome(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -27,11 +27,11 @@ impl CapsaApp {
             .child(ui::title("Your keys stay here.", 32.))
             .child(ui::muted("Programs and agents call through Capsa with a token of their own. Capsa adds the key on the way out and keeps a ledger of every call.", &p))
             .child(traffic)
-            .child(section("Agents", note("Connect Claude Code, Claude Desktop or Cursor in the sidebar. They get Capsa as an MCP server with no keys; allow keys per client.", &p), &p))
+            .child(section("Agents", note("Connect Claude Code, Claude Desktop or Cursor under Settings. They get Capsa as an MCP server with no keys; allow keys per client.", &p), &p))
             .child(section("Programs", snippet("snippet-run", RUN, "Sets ANTHROPIC_BASE_URL, OPENAI_BASE_URL, CAPSA_<KEY>_URL and the API key variables. Needs CAPSA_TOKEN.", &p), &p))
             .child(section("Terminal", snippet("snippet-call", CALL, "JSON in, JSON out. Needs CAPSA_TOKEN.", &p), &p))
             .when_some(self.gateway_error.clone(), |el, e| {
-                el.child(note(format!("{e}. Set \"port\" in ~/Library/Application Support/Capsa/settings.json and restart Capsa."), &p).text_color(ui::bad()))
+                el.child(note(format!("{e}. Change the port under Settings and restart Capsa."), &p).text_color(ui::bad()))
             })
     }
 
@@ -65,7 +65,7 @@ impl CapsaApp {
     }
 }
 
-fn snippet(id: &'static str, text: &'static str, detail: &'static str, p: &Palette) -> impl IntoElement + use<> {
+pub fn snippet(id: &'static str, text: &'static str, detail: &'static str, p: &Palette) -> impl IntoElement + use<> {
     ui::panel(p).px_4().py(px(12.)).child(
         v_flex()
             .gap(px(8.))
