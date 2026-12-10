@@ -18,6 +18,29 @@ pub const DEFAULT_PORT: u16 = 7878;
 pub struct Settings {
     #[serde(default = "default_port")]
     pub port: u16,
+    #[serde(default)]
+    pub appearance: Appearance,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    System,
+    #[default]
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Appearance::System => "System",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+        }
+    }
 }
 
 fn default_port() -> u16 {
@@ -26,13 +49,20 @@ fn default_port() -> u16 {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { port: DEFAULT_PORT }
+        Self { port: DEFAULT_PORT, appearance: Appearance::default() }
     }
 }
 
 impl Settings {
     pub fn load(dir: &Path) -> Self {
         std::fs::read(dir.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        let file = dir.join("settings.json");
+        let tmp = dir.join("settings.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, &file).with_context(|| format!("saving {}", file.display()))
     }
 }
 
@@ -105,6 +135,19 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_round_trip_and_default_to_light() {
+        let dir = std::env::temp_dir().join(format!("capsa-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(Settings::load(&dir).appearance, Appearance::Light);
+        let settings = Settings { port: 9000, appearance: Appearance::Dark };
+        settings.save(&dir).unwrap();
+        assert_eq!(Settings::load(&dir), settings);
+        std::fs::write(dir.join("settings.json"), "{\"port\": 8000}").unwrap();
+        assert_eq!(Settings::load(&dir), Settings { port: 8000, appearance: Appearance::Light });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_failed_change_leaves_the_vault_alone() {

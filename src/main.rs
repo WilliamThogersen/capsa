@@ -35,7 +35,7 @@ fn main() -> ExitCode {
         Err(e) => return fail(&format!("{e:#}")),
     };
     let gateway = gateway::start(Arc::clone(&hub)).map(|_| ()).map_err(|e| format!("{e:#}"));
-    app::run(hub, gateway.err(), offset);
+    app::run(app::Start { hub, gateway_error: gateway.err(), offset, dir, settings });
     ExitCode::SUCCESS
 }
 

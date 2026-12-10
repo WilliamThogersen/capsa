@@ -51,7 +51,8 @@ launching it.
   `assets/icons` and served by `app/assets.rs`. Add the SVG there when using a new `IconName`, and its name to the
   test in that file.
 - `let _ =` is used for writes to a client connection that may already be closed, for socket timeouts, and for
-  appending to the activity log and saving key requests: losing one of those does not change what is allowed.
+  appending to the activity log and saving key requests: losing one of those does not change what is allowed. It is also
+  used for `write!` into a `String`, which cannot fail.
 - `capsa run` has no GitHub preset: `GITHUB_TOKEN` is also read by tools that call github.com directly, which would
   send the Capsa token there. Presets exist only for SDKs whose base URL variable sends them to Capsa.
 - Connecting an agent from the app makes a client with no keys: least privilege, the user switches keys on.
@@ -62,3 +63,6 @@ launching it.
   name.
 - `connect::is_connected` reads the agents' config files, which can be large (`~/.claude.json`), so the result is kept
   in `CapsaApp::connected` and refreshed only at start and after Connect or Disconnect, not on every render.
+- `settings.json` (port, appearance) is the only setting the app writes. Open at login is the LaunchAgent
+  `~/Library/LaunchAgents/app.capsa.plist` itself, so `scripts/install.sh` and the Settings switch agree on one file.
+- The theme defaults to Light: the design was drawn light. System follows macOS.
