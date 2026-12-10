@@ -1,8 +1,8 @@
-use crate::app::{CapsaApp, Section, Selected};
-use crate::connect::Target;
+use crate::app::{CapsaApp, Section};
 use crate::core::activity::Outcome;
-use crate::ui::{self, Palette, Tone};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use crate::ui::{self, Palette};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled, div, px};
 
@@ -19,12 +19,13 @@ impl Section {
             Section::Refused => "Refused",
             Section::Clients => "Clients",
             Section::Requests => "Requests",
+            Section::Settings => "Settings",
         }
     }
 
     fn dot(self, p: &Palette) -> Hsla {
         match self {
-            Section::Keys | Section::Ledger => p.ink,
+            Section::Keys | Section::Ledger | Section::Settings => p.ink,
             Section::Waiting => ui::accent(),
             Section::Refused => ui::bad(),
             Section::Clients => ui::good(),
@@ -42,13 +43,13 @@ impl CapsaApp {
             Section::Refused => self.hub.activity.recent().iter().filter(|e| e.outcome != Outcome::Sent).count(),
             Section::Waiting => self.hub.approvals.waiting().len(),
             Section::Requests => self.hub.requests.list().len(),
+            Section::Settings => 0,
         }
     }
 
     pub(crate) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Palette::of(cx.theme());
         let tiles: Vec<_> = Section::ALL.chunks(2).map(|pair| h_flex().gap(px(6.)).children(pair.iter().map(|&s| self.tile(s, &p, cx)).collect::<Vec<_>>())).collect();
-        let apps: Vec<_> = Target::ALL.iter().map(|&t| self.app_row(t, &p, cx)).collect();
         v_flex()
             .w(px(SIDEBAR_W))
             .h_full()
@@ -59,8 +60,8 @@ impl CapsaApp {
             .child(ui::drag_region("drag-sidebar").h(px(40.)).w_full().flex_shrink_0())
             .child(wordmark(&p))
             .child(v_flex().gap(px(6.)).children(tiles))
-            .child(v_flex().gap(px(2.)).child(ui::caps("Connected apps", &p).px(px(6.)).pb(px(4.))).children(apps))
             .child(div().flex_1())
+            .child(self.settings_row(&p, cx))
             .child(self.gateway_status(&p))
     }
 
@@ -91,30 +92,22 @@ impl CapsaApp {
             .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(section.label()))
     }
 
-    fn app_row(&self, target: Target, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let name = target.label();
-        let connected = self.connected.contains(&target);
-        let keys = self.hub.vault().clients.iter().find(|c| c.name == name).map(|c| c.keys.len());
-        let dot = div().size(px(6.)).rounded_full().when(connected, |el| el.bg(ui::good())).when(!connected, |el| el.border_1().border_color(p.faint));
-        let row = h_flex().id(SharedString::from(format!("app-{name}"))).px(px(6.)).h(px(32.)).gap(px(8.)).items_center().rounded(px(8.)).child(dot);
-        if connected {
-            let hover = p.list;
-            let count = keys.map_or_else(|| "no client".to_string(), |n| if n == 1 { "1 key".to_string() } else { format!("{n} keys") });
-            return row
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.section = Section::Clients;
-                    app.select(Selected::Client(name.to_string()), cx);
-                }))
-                .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(name))
-                .child(div().text_size(px(12.)).text_color(p.faint).child(count));
-        }
-        let connect = ui::button(SharedString::from(format!("connect-{name}")), "Connect", Tone::Plain, p, cx.listener(move |app, _, _, cx| app.connect_target(target, cx)))
-            .h(px(24.))
-            .px(px(10.))
-            .text_size(px(12.));
-        row.child(div().flex_1().text_color(p.muted).child(name)).child(connect)
+    fn settings_row(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let selected = self.section == Section::Settings;
+        let hover = p.list;
+        h_flex()
+            .id("nav-settings")
+            .px(px(6.))
+            .h(px(32.))
+            .gap(px(8.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(selected, |el| el.bg(hover).font_weight(FontWeight::MEDIUM))
+            .hover(move |s| s.bg(hover))
+            .on_click(cx.listener(|app, _, _, cx| app.go(Section::Settings, cx)))
+            .child(Icon::new(IconName::Settings).size(px(15.)).text_color(if selected { p.ink } else { p.muted }))
+            .child(div().child("Settings"))
     }
 
     fn gateway_status(&self, p: &Palette) -> impl IntoElement + use<> {

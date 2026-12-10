@@ -165,7 +165,7 @@ impl CapsaApp {
     fn used_by(&self, key: &Key, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let clients = self.hub.vault().clients.clone();
         if clients.is_empty() {
-            return div().child(note("No clients yet. Connect an app in the sidebar, or make a client under Clients.", p));
+            return div().child(note("No clients yet. Connect an app under Settings, or make a client under Clients.", p));
         }
         let chips: Vec<_> = clients
             .iter()

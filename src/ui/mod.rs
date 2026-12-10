@@ -6,6 +6,7 @@ pub mod keys;
 pub mod ledger;
 pub mod list;
 pub mod requests;
+pub mod settings;
 pub mod sidebar;
 
 use crate::core::activity::{Entry, Outcome};
