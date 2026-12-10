@@ -1,5 +1,6 @@
 mod app;
 mod cli;
+mod connect;
 mod core;
 mod gateway;
 mod ui;
@@ -20,10 +21,11 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         return match cli::run(&args, settings.port) {
-            Ok(value) => {
+            Ok(cli::Output::Json(value)) => {
                 write_stdout(&serde_json::to_string_pretty(&value).unwrap_or_default());
                 ExitCode::SUCCESS
             }
+            Ok(cli::Output::Code(code)) => code,
             Err(e) => fail(&format!("{e:#}")),
         };
     }
