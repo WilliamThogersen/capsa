@@ -82,9 +82,12 @@ impl Gateway {
         control(Self::agent(CONTROL_TIMEOUT).get(&format!("{}/_capsa/keys", self.url())).header("Capsa-Token", self.token()?).call())
     }
 
-    pub fn request_key(&self, name: &str, upstream: &str, why: &str) -> Result<Value> {
-        let body = json!({ "name": name, "upstream": upstream, "why": why });
-        control(Self::agent(CONTROL_TIMEOUT).post(&format!("{}/_capsa/requests", self.url())).header("Content-Type", "application/json").send(body.to_string()))
+    pub fn request_key(&self, setup: &Value) -> Result<Value> {
+        let mut post = Self::agent(CONTROL_TIMEOUT).post(&format!("{}/_capsa/requests", self.url())).header("Content-Type", "application/json");
+        if let Ok(token) = self.token() {
+            post = post.header("Capsa-Token", token);
+        }
+        control(post.send(setup.to_string()))
     }
 
     pub fn call(&self, call: &Call) -> Result<Reply> {

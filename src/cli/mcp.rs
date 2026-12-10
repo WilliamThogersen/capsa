@@ -6,7 +6,7 @@ use std::io::{BufRead as _, Write as _};
 const PROTOCOL: &str = "2025-06-18";
 const MAX_TEXT: usize = 200_000;
 const INSTRUCTIONS: &str = "Capsa holds the user's API keys. Use list_keys to see which APIs you may call, then call to make a request: Capsa adds the key, you never see it. \
-A refusal is the user's rule or answer: do not work around it. For an API with no key, use request_key and ask the user to add it in the Capsa app.";
+A refusal is the user's rule or answer: do not work around it. For an API with no key, use request_key with the full setup; the user only pastes the key and allows it, then call list_keys again.";
 
 pub fn serve(gateway: &Gateway) -> Result<()> {
     let stdin = std::io::stdin();
@@ -79,13 +79,22 @@ fn tools() -> Value {
         },
         {
             "name": "request_key",
-            "description": "Ask the user for a key Capsa does not have yet. It shows up in the Capsa app for the user to add.",
+            "description": "Set up a key Capsa does not have yet. Fill in everything you know about the API: how the key is sent, which methods and paths you need, and where the user finds the key. Capsa shows the setup to the user, who only pastes the key and allows it for you. Ask for the least you need.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string", "description": "Lower case name, like linear" },
-                    "upstream": { "type": "string", "description": "https URL of the API, like https://api.linear.app" },
-                    "why": { "type": "string", "description": "What you need it for, in one sentence" },
+                    "name": { "type": "string", "description": "Lower case name with digits and '-', like linear or shop-stage" },
+                    "upstream": { "type": "string", "description": "https base URL of the API; calls go to upstream + path. Like https://api.linear.app or https://shop.example.dk/api" },
+                    "why": { "type": "string", "description": "What you need it for, in one sentence the user reads" },
+                    "header": { "type": "string", "description": "Header that carries the key. Default Authorization" },
+                    "format": { "type": "string", "description": "Header value with {} where the key goes. Default \"Bearer {}\"; use \"{}\" for a bare key" },
+                    "query": { "type": "string", "description": "Query parameter that carries the key instead of a header, like api_key" },
+                    "methods": { "type": "array", "items": { "type": "string" }, "description": "Methods you need, like [\"GET\"]. Empty means all" },
+                    "paths": { "type": "array", "items": { "type": "string" }, "description": "Path prefixes you need, like [\"/search/order\"]. Empty means all" },
+                    "ask_first": { "type": "string", "enum": ["never", "writes", "always"], "description": "When the user must allow each call. Suggest writes for anything that changes data" },
+                    "where_to_find": { "type": "string", "description": "Where the user creates or finds the key, like Settings > System > Integrations" },
+                    "login": { "type": "string", "enum": ["key", "client_credentials"], "description": "key: one secret sent on every call (default). client_credentials: OAuth2 with a client id and secret traded for a token at token_url, like the Shopware Admin API" },
+                    "token_url": { "type": "string", "description": "For client_credentials: the token endpoint, like https://shop.example.dk/api/oauth/token" },
                 },
                 "required": ["name", "upstream", "why"],
             },
@@ -129,7 +138,9 @@ fn call(gateway: &Gateway, args: &Value) -> Result<(bool, String)> {
 }
 
 fn request_key(gateway: &Gateway, args: &Value) -> Result<Value> {
-    gateway.request_key(text_arg(args, "name")?, text_arg(args, "upstream")?, args.get("why").and_then(Value::as_str).unwrap_or_default())
+    text_arg(args, "name")?;
+    text_arg(args, "upstream")?;
+    gateway.request_key(args)
 }
 
 fn pretty(value: &Value) -> String {
