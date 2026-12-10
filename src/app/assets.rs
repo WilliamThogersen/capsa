@@ -48,6 +48,7 @@ mod tests {
             "x",
             "inbox",
             "settings",
+            "capsa-mark",
         ] {
             assert!(CapsaAssets.load(&format!("icons/{name}.svg")).unwrap().is_some(), "{name}");
         }

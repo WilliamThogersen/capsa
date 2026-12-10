@@ -72,3 +72,6 @@ launching it.
   the 2 minutes an approval lives; answered or expired approvals have their notification withdrawn, and a late
   click answers an id that is gone, which does nothing. Dismissing a notification is not a Deny. While
   notifications are on and allowed, a new approval does not pull the window forward.
+- The mark is an open ring with a dot (a case holding a secret). `assets/Capsa.icns` is made by
+  `scripts/make-icon.swift`; the menu bar draws the same mark in `app/menu_bar.rs`, and the sidebar uses
+  `assets/icons/capsa-mark.svg`. Two vertical bars were dropped: they read as a pause button and as another brand's mark.

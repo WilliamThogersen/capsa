@@ -4,7 +4,7 @@ use crate::ui::{self, Palette};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled, div, px};
+use gpui_kit::{Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled, div, px, svg};
 
 pub const SIDEBAR_W: f32 = 236.0;
 
@@ -120,6 +120,5 @@ impl CapsaApp {
 }
 
 fn wordmark(p: &Palette) -> impl IntoElement + use<> {
-    let bar = || div().w(px(4.)).h(px(16.)).rounded(px(2.)).bg(p.ink);
-    h_flex().px(px(6.)).gap(px(8.)).items_center().child(h_flex().gap(px(3.)).child(bar()).child(bar())).child(div().text_size(px(18.)).child("capsa"))
+    h_flex().px(px(6.)).gap(px(7.)).items_center().child(svg().path("icons/capsa-mark.svg").size(px(18.)).text_color(p.ink)).child(div().text_size(px(18.)).child("capsa"))
 }
