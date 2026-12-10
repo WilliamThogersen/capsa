@@ -138,3 +138,22 @@ fn control_paths_answer_without_secrets() {
     assert!(asked.starts_with("HTTP/1.1 202"), "{asked}");
     assert_eq!(hub.requests.list().first().unwrap().name, "github");
 }
+
+#[test]
+fn the_cli_client_and_mcp_call_through_the_gateway() {
+    let (hub, token) = hub_with(Confirm::Never, Vec::new());
+    let gateway = crate::cli::client::Gateway::new(hub.port, Some(token));
+    let keys = gateway.keys().unwrap();
+    assert_eq!(keys.first().map(|k| k.name.as_str()), Some("demo"));
+    let call = crate::cli::client::Call { key: "demo".into(), method: "POST".into(), path: "v1/run".into(), body: Some(b"{}".to_vec()), headers: Vec::new() };
+    let reply = gateway.call(&call).unwrap();
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.to_json()["auth"], "Bearer [capsa:demo]");
+    let message = serde_json::json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "call", "arguments": { "key": "demo", "path": "/x", "body": { "a": 1 } } } });
+    let answer = crate::cli::mcp::handle(&gateway, &message).unwrap();
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert_eq!(answer["result"]["isError"], false, "{text}");
+    assert!(text.starts_with("HTTP 200"), "{text}");
+    assert!(text.contains("\"method\": \"POST\""), "{text}");
+    assert!(!text.contains(SECRET));
+}
