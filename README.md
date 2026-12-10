@@ -51,6 +51,15 @@ capsa request <name> --upstream <url> --why <text>
 
 Output is JSON on stdout; errors are `{"error": "..."}` on stderr with exit code 1.
 
+## Install
+
+```sh
+scripts/install.sh            # release build into ~/Applications/Capsa.app, capsa in ~/.local/bin, starts at login
+scripts/install.sh --no-login # the same, without starting at login
+```
+
+Run it again to update. The first start asks for Keychain access: choose Always Allow.
+
 ## Build and run
 
 ```sh
