@@ -13,6 +13,7 @@ const MAX_SECRET: usize = 8192;
 const MAX_UPSTREAM: usize = 300;
 const MAX_HEADER: usize = 64;
 const MAX_RULES: usize = 50;
+const MAX_CLIENT_ID: usize = 512;
 const TOKEN_BYTES: usize = 20;
 const KEYCHAIN_SERVICE: &str = "capsa";
 const KEYCHAIN_ACCOUNT: &str = "vault";
@@ -50,6 +51,38 @@ pub fn is_read(method: &str) -> bool {
     matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD" | "OPTIONS")
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TokenFormat {
+    #[default]
+    Json,
+    Form,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Auth {
+    #[default]
+    Static,
+    ClientCredentials {
+        token_url: String,
+        client_id: String,
+        #[serde(default)]
+        token_format: TokenFormat,
+    },
+}
+
+impl Auth {
+    pub fn validate(&self) -> Result<()> {
+        let Auth::ClientCredentials { token_url, client_id, .. } = self else { return Ok(()) };
+        check_upstream(token_url).context("the token URL is not valid")?;
+        ensure!(!client_id.is_empty(), "the client ID is empty");
+        ensure!(client_id.len() <= MAX_CLIENT_ID, "the client ID is longer than {MAX_CLIENT_ID} bytes");
+        ensure!(!client_id.chars().any(char::is_control), "the client ID contains a line break or control character");
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Key {
@@ -67,12 +100,14 @@ pub struct Key {
     #[serde(default)]
     pub confirm: Confirm,
     #[serde(default)]
+    pub auth: Auth,
+    #[serde(default)]
     pub created_at: i64,
 }
 
 impl Key {
-    pub fn header_value(&self) -> String {
-        self.format.replace("{}", &self.secret)
+    pub fn header_value(&self, credential: &str) -> String {
+        self.format.replace("{}", credential)
     }
 
     pub fn has_rules(&self) -> bool {
@@ -92,6 +127,7 @@ impl Key {
             ensure!(self.format.contains("{}"), "the header format must contain {{}} where the secret goes");
             ensure!(!self.format.chars().any(char::is_control), "the header format contains a control character");
         }
+        self.auth.validate()?;
         ensure!(self.methods.len() <= MAX_RULES && self.paths.len() <= MAX_RULES, "at most {MAX_RULES} methods and {MAX_RULES} paths");
         ensure!(self.methods.iter().all(|m| is_token(m, 16) && m.chars().all(|c| c.is_ascii_uppercase())), "methods must be upper case, like GET or POST");
         ensure!(self.paths.iter().all(|p| p.starts_with('/') && !p.split('/').any(|s| s == ".." || s == ".")), "paths must start with / and have no . or .. segments");
@@ -312,8 +348,43 @@ mod tests {
             methods: Vec::new(),
             paths: Vec::new(),
             confirm: Confirm::Never,
+            auth: Auth::Static,
             created_at: 0,
         }
+    }
+
+    fn shopware(name: &str) -> Key {
+        Key {
+            upstream: "https://shop.example.com/api".into(),
+            auth: Auth::ClientCredentials { token_url: "https://shop.example.com/api/oauth/token".into(), client_id: "SWIA123".into(), token_format: TokenFormat::Json },
+            ..key(name)
+        }
+    }
+
+    #[test]
+    fn a_client_credentials_key_checks_its_token_url_and_client_id() {
+        assert!(shopware("s").validate().is_ok());
+        let with = |token_url: &str, client_id: &str| Key { auth: Auth::ClientCredentials { token_url: token_url.into(), client_id: client_id.into(), token_format: TokenFormat::Form }, ..key("s") };
+        assert!(with("http://127.0.0.1:9000/token", "id").validate().is_ok());
+        assert!(with("http://shop.example.com/api/oauth/token", "id").validate().is_err());
+        assert!(with("https://shop.example.com/token?x=1", "id").validate().is_err());
+        assert!(with("https://shop.example.com/token", "").validate().is_err());
+        assert!(with("https://shop.example.com/token", "a\nb").validate().is_err());
+        assert!(with("https://shop.example.com/token", &"x".repeat(MAX_CLIENT_ID + 1)).validate().is_err());
+    }
+
+    #[test]
+    fn a_vault_without_auth_still_loads_and_client_credentials_round_trip() {
+        let old = r#"{"keys":[{"name":"gh","upstream":"https://api.github.com","secret":"s","header":"Authorization","format":"Bearer {}"}],"clients":[]}"#;
+        let memory = Memory::default();
+        memory.save(old).unwrap();
+        assert_eq!(load(&memory).unwrap().keys[0].auth, Auth::Static);
+        let mut v = Vault::default();
+        v.put_key(shopware("shop"), None).unwrap();
+        save(&memory, &v).unwrap();
+        let json = memory.load().unwrap().unwrap();
+        assert!(json.contains(r#""auth":{"kind":"clientCredentials","tokenUrl":"https://shop.example.com/api/oauth/token","clientId":"SWIA123","tokenFormat":"json"}"#), "{json}");
+        assert_eq!(load(&memory).unwrap(), v);
     }
 
     #[test]

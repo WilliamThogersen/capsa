@@ -105,10 +105,9 @@ impl CapsaApp {
         let Some(request) = self.hub.requests.list().into_iter().find(|r| r.name == name) else { bail!("the request is gone") };
         let secret = self.request_secret.read(cx).value().trim().to_string();
         ensure!(!secret.is_empty(), "paste the key first");
-        if request.login == Login::ClientCredentials {
-            bail!("this build of Capsa cannot log in with client credentials yet");
-        }
-        let key = request.to_key(&secret, now_ms());
+        let client_id = self.request_id.read(cx).value().trim().to_string();
+        ensure!(request.login != Login::ClientCredentials || !client_id.is_empty(), "paste the client ID too");
+        let key = request.to_key(&secret, &client_id, now_ms());
         let replacing = self.hub.vault().key(name).is_some().then(|| name.to_string());
         self.hub.change(|v| {
             v.put_key(key, replacing.as_deref())?;

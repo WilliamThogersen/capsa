@@ -1,4 +1,4 @@
-use crate::core::vault::{Confirm, Key};
+use crate::core::vault::{Auth, Confirm, Key, TokenFormat};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -104,7 +104,7 @@ impl KeyRequest {
             login,
             token_url: if login == Login::ClientCredentials { token_url } else { None },
         };
-        request.to_key("placeholder", at).validate()?;
+        request.to_key("placeholder", "placeholder", at).validate()?;
         if login == Login::ClientCredentials {
             let url = request.token_url.as_deref().ok_or_else(|| anyhow::anyhow!("client_credentials needs token_url, like https://shop.example/api/oauth/token"))?;
             crate::core::vault::check_upstream(url).map_err(|e| anyhow::anyhow!("token_url: {e}"))?;
@@ -112,7 +112,11 @@ impl KeyRequest {
         Ok(request)
     }
 
-    pub fn to_key(&self, secret: &str, now: i64) -> Key {
+    pub fn to_key(&self, secret: &str, client_id: &str, now: i64) -> Key {
+        let auth = match (&self.login, &self.token_url) {
+            (Login::ClientCredentials, Some(token_url)) => Auth::ClientCredentials { token_url: token_url.clone(), client_id: client_id.trim().to_string(), token_format: TokenFormat::Json },
+            _ => Auth::Static,
+        };
         Key {
             name: self.name.clone(),
             upstream: self.upstream.clone(),
@@ -124,6 +128,7 @@ impl KeyRequest {
             paths: self.paths.clone(),
             confirm: self.ask_first,
             created_at: now,
+            auth,
         }
     }
 }
@@ -225,8 +230,9 @@ mod tests {
         assert_eq!(got.ask_first, Confirm::Writes);
         assert_eq!(got.login, Login::ClientCredentials);
         assert_eq!(got.token_url.as_deref(), Some("https://shop.example.dk/api/oauth/token"));
-        let key = got.to_key("s3cret", 9);
-        assert_eq!(key.header_value(), "Bearer s3cret");
+        let key = got.to_key("s3cret", "SWIA123", 9);
+        assert!(matches!(&key.auth, Auth::ClientCredentials { client_id, .. } if client_id == "SWIA123"));
+        assert_eq!(key.header_value("tok"), "Bearer tok");
         assert!(key.validate().is_ok());
     }
 
