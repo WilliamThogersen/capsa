@@ -25,7 +25,7 @@ gh repo clone "$tap_repo" "$tap" -- --depth 1
 mkdir -p "$tap/Casks"
 sed -e "s/@VERSION@/$version/" -e "s/@SHA256_ARM64@/$sha/" "$root/packaging/homebrew/Casks/capsa.rb.in" >"$tap/Casks/capsa.rb"
 git -C "$tap" add Casks/capsa.rb
-git -C "$tap" commit -m "capsa $version"
+git -C "$tap" -c user.name="$(git -C "$root" config user.name)" -c user.email="$(git -C "$root" config user.email)" commit -m "capsa $version"
 git -C "$tap" push
 git -C "$root" fetch --tags -q origin
 echo "released Capsa $version: brew upgrade --cask capsa"

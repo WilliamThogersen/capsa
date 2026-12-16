@@ -18,13 +18,14 @@ cask "capsa" do
     run "/usr/bin/touch", args: ["{{appdir}}/Capsa.app"], must_succeed: false
   end
 
-  uninstall quit:      "app.capsa",
-            signal:    [["TERM", "app.capsa"], ["KILL", "app.capsa"]],
-            launchctl: "app.capsa"
+  uninstall launchctl: "app.capsa",
+            quit:      "app.capsa",
+            signal:    [["TERM", "app.capsa"], ["KILL", "app.capsa"]]
 
   zap script: {
         executable: "/bin/bash",
-        args:       ["-c", "for a in vault requests; do security delete-generic-password -s capsa -a $a >/dev/null 2>&1; done; true"],
+        args:       ["-c", "for a in vault requests; do " \
+                           "security delete-generic-password -s capsa -a $a >/dev/null 2>&1; done; true"],
       },
       trash:  [
         "~/Library/Application Support/Capsa",
