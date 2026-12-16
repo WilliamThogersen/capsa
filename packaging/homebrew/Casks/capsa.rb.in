@@ -1,0 +1,34 @@
+cask "capsa" do
+  version "@VERSION@"
+  sha256 "@SHA256_ARM64@"
+
+  url "https://github.com/WilliamThogersen/capsa/releases/download/v#{version}/Capsa-#{version}-arm64.tar.gz"
+  name "Capsa"
+  desc "Local key gateway: programs call APIs through it and never hold the keys"
+  homepage "https://github.com/WilliamThogersen/capsa"
+
+  depends_on arch: :arm64
+  depends_on macos: :ventura
+
+  app "Capsa.app"
+  binary "#{appdir}/Capsa.app/Contents/MacOS/capsa"
+
+  postflight_steps do
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Capsa.app"], must_succeed: false
+    run "/usr/bin/touch", args: ["{{appdir}}/Capsa.app"], must_succeed: false
+  end
+
+  uninstall quit:      "app.capsa",
+            signal:    [["TERM", "app.capsa"], ["KILL", "app.capsa"]],
+            launchctl: "app.capsa"
+
+  zap script: {
+        executable: "/bin/bash",
+        args:       ["-c", "for a in vault requests; do security delete-generic-password -s capsa -a $a >/dev/null 2>&1; done; true"],
+      },
+      trash:  [
+        "~/Library/Application Support/Capsa",
+        "~/Library/Preferences/app.capsa.plist",
+        "~/Library/Saved Application State/app.capsa.savedState",
+      ]
+end

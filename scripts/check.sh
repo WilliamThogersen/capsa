@@ -2,8 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
-export SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
+source scripts/sdk.sh
 
 echo "== cargo fmt --check"
 cargo fmt --check
