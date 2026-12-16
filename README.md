@@ -72,7 +72,21 @@ Shopware.
 
 ## Install
 
-Requires macOS and Xcode.
+Requires a Mac with Apple silicon and macOS 13 or later.
+
+```sh
+brew install --cask williamthogersen/tap/capsa
+```
+
+That puts Capsa in `/Applications` and `capsa` on your `PATH`. Open it once; the first start asks for Keychain access:
+choose **Always Allow**. Update with `brew upgrade --cask capsa`.
+
+Capsa is signed with its own certificate, not an Apple Developer ID, and not notarized. The cask removes the
+quarantine flag so macOS opens it; the signature stays the same from release to release, so the Keychain grant holds
+through updates.
+
+<details>
+<summary><strong>From source</strong></summary>
 
 ```sh
 git clone https://github.com/WilliamThogersen/capsa.git
@@ -81,7 +95,9 @@ scripts/install.sh            # Capsa.app in ~/Applications, capsa in ~/.local/b
 scripts/install.sh --no-login # the same, without starting at login
 ```
 
-Run it again to update. The first start asks for Keychain access: choose **Always Allow**.
+The first run makes a "Capsa Code Signing" certificate in your login keychain to sign the app with.
+
+</details>
 
 ## Use it
 
@@ -205,12 +221,13 @@ screenshots above come from a demo vault with made-up keys.
 Built in Rust with [GPUI](https://www.gpui.rs) through [gpui-kit](https://gpui-kit.com).
 
 ```sh
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-export SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
-
 scripts/check.sh   # cargo fmt --check, clippy -D warnings, cargo test, no-comments check
 cargo run
 ```
 
-Use Xcode's SDK: with the Command Line Tools SDK the linker fails with `tapi error: unknown architecture`. The code
-rules are in [docs/code-rules.md](docs/code-rules.md).
+The scripts use Xcode when it is installed and the Command Line Tools otherwise (`scripts/sdk.sh`). The code rules are
+in [docs/code-rules.md](docs/code-rules.md).
+
+A release is `scripts/release.sh` from `main` as pushed, with `version` set in `Cargo.toml` and
+`packaging/release-notes/<version>.md` written: it builds and signs `Capsa.app`, uploads it to a GitHub release and
+updates the cask in [WilliamThogersen/homebrew-tap](https://github.com/WilliamThogersen/homebrew-tap).

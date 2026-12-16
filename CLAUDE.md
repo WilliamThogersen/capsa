@@ -12,10 +12,10 @@ scripts/check.sh            # cargo fmt --check, clippy -D warnings, cargo test,
 cargo build
 ```
 
-Build with Xcode's SDK: set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` first, then
-`SDKROOT=$(xcrun --sdk macosx --show-sdk-path)`. With the Command Line Tools SDK the linker fails with
-`tapi error: unknown architecture` (`arm64e.x1`). `check.sh` does not build the binary: run `cargo build` before
-launching it.
+The scripts source `scripts/sdk.sh`, which picks Xcode when it is installed and the Command Line Tools otherwise, and
+sets `SDKROOT`. Older Command Line Tools failed to link with `tapi error: unknown architecture` (`arm64e.x1`); SDK 27.2
+links fine. For plain `cargo`, set `DEVELOPER_DIR` the same way. `check.sh` does not build the binary: run
+`cargo build` before launching it.
 
 ## Layout
 
@@ -79,11 +79,19 @@ launching it.
   screenshots in `docs/screenshots` come from such a demo vault with made-up keys.
 - `connect::is_connected` reads the agents' config files, which can be large (`~/.claude.json`), so the result is kept
   in `CapsaApp::connected` and refreshed only at start and after Connect or Disconnect, not on every render.
+- Capsa is signed with the self-signed "Capsa Code Signing" identity in the owner's login keychain, as Loqui is
+  (`scripts/signing-identity.sh` makes it, `scripts/bundle.sh` refuses to bundle without it). Ad-hoc signing makes the
+  designated requirement the cdhash, so every build would lose the Keychain's Always Allow for the vault; a fixed
+  certificate keeps the requirement the same. Releases must be built on the Mac with that keychain. No Developer ID,
+  so no notarization: the cask removes the quarantine flag in `postflight_steps`.
+- Releases are on GitHub: `scripts/release.sh` uploads `Capsa-<version>-arm64.tar.gz` to a GitHub release and writes
+  `Casks/capsa.rb` in `WilliamThogersen/homebrew-tap` from `packaging/homebrew/Casks/capsa.rb.in`. The cask's
+  `uninstall launchctl` removes the open-at-login LaunchAgent; `zap` also deletes the Keychain items.
 - `settings.json` (port, appearance) is the only setting the app writes. Open at login is the LaunchAgent
   `~/Library/LaunchAgents/app.capsa.plist` itself, so `scripts/install.sh` and the Settings switch agree on one file.
 - The theme defaults to Light: the design was drawn light. System follows macOS.
 - Approval notifications use `UNUserNotificationCenter` through `mac-usernotifications`, which needs a bundle id
-  (`~/Applications/Capsa.app`, ad-hoc signed is enough) and crashes without one, so `app/notify.rs` checks
+  (`Capsa.app` from the cask or `scripts/install.sh`) and crashes without one, so `app/notify.rs` checks
   `check_bundle` first and sends nothing under `cargo run`. Each notification waits on its own thread for at most
   the 2 minutes an approval lives; answered or expired approvals have their notification withdrawn, and a late
   click answers an id that is gone, which does nothing. Dismissing a notification is not a Deny. While
