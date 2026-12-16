@@ -17,6 +17,7 @@ const MAX_CLIENT_ID: usize = 512;
 const TOKEN_BYTES: usize = 20;
 const KEYCHAIN_SERVICE: &str = "capsa";
 const KEYCHAIN_ACCOUNT: &str = "vault";
+const MAX_ACCOUNT: usize = 40;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -288,11 +289,28 @@ pub trait Backend: Send + Sync {
     fn save(&self, json: &str) -> Result<()>;
 }
 
-pub struct Keychain;
+pub struct Keychain {
+    account: String,
+}
+
+impl Keychain {
+    pub fn from_env() -> Result<Self> {
+        let Some(account) = std::env::var_os("CAPSA_VAULT") else { return Ok(Keychain { account: KEYCHAIN_ACCOUNT.to_string() }) };
+        let account = account.into_string().map_err(|_| anyhow::anyhow!("CAPSA_VAULT is not valid text"))?;
+        check_account(&account)?;
+        Ok(Keychain { account })
+    }
+}
+
+fn check_account(account: &str) -> Result<()> {
+    ensure!(!account.is_empty() && account.len() <= MAX_ACCOUNT, "CAPSA_VAULT is 1 to {MAX_ACCOUNT} characters");
+    ensure!(account.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "CAPSA_VAULT is lower case letters, digits and '-'");
+    Ok(())
+}
 
 impl Backend for Keychain {
     fn load(&self) -> Result<Option<String>> {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)?;
+        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &self.account)?;
         match entry.get_password() {
             Ok(json) => Ok(Some(json)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -301,7 +319,7 @@ impl Backend for Keychain {
     }
 
     fn save(&self, json: &str) -> Result<()> {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)?;
+        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &self.account)?;
         entry.set_password(json).context("saving the Capsa vault in the Keychain")
     }
 }
@@ -336,6 +354,16 @@ pub fn save(backend: &dyn Backend, vault: &Vault) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vault_account_is_a_plain_name() {
+        assert!(check_account("demo").is_ok());
+        assert!(check_account("demo-2").is_ok());
+        assert!(check_account("").is_err());
+        assert!(check_account("Demo").is_err());
+        assert!(check_account("a/b").is_err());
+        assert!(check_account(&"a".repeat(41)).is_err());
+    }
 
     pub fn key(name: &str) -> Key {
         Key {

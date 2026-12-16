@@ -30,7 +30,11 @@ fn main() -> ExitCode {
         };
     }
     let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
-    let hub = match core::Hub::open(&dir, Box::new(core::vault::Keychain), settings.port) {
+    let keychain = match core::vault::Keychain::from_env() {
+        Ok(keychain) => keychain,
+        Err(e) => return fail(&format!("{e:#}")),
+    };
+    let hub = match core::Hub::open(&dir, Box::new(keychain), settings.port) {
         Ok(hub) => Arc::new(hub),
         Err(e) => return fail(&format!("{e:#}")),
     };
