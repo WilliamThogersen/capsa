@@ -73,6 +73,10 @@ launching it.
   Code rewrites while it runs.
 - The UI font for keys, paths and labels is Menlo: SF Mono is not a public font family, so GPUI cannot load it by
   name.
+- `CAPSA_VAULT=demo` uses the Keychain accounts `demo` and `demo-requests` instead of `vault` and `requests`, so a
+  demo or test run (with `CAPSA_DIR`) never shows or changes the real keys. It gains a caller nothing: a vault it
+  points to holds only what that caller put there. Names that would land on Capsa's own items are refused. The README
+  screenshots in `docs/screenshots` come from such a demo vault with made-up keys.
 - `connect::is_connected` reads the agents' config files, which can be large (`~/.claude.json`), so the result is kept
   in `CapsaApp::connected` and refreshed only at start and after Connect or Disconnect, not on every render.
 - `settings.json` (port, appearance) is the only setting the app writes. Open at login is the LaunchAgent

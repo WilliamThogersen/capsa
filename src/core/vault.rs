@@ -16,6 +16,7 @@ const MAX_RULES: usize = 50;
 const MAX_CLIENT_ID: usize = 512;
 const TOKEN_BYTES: usize = 20;
 const KEYCHAIN_SERVICE: &str = "capsa";
+const MAX_VAULT_NAME: usize = 30;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -305,17 +306,35 @@ pub trait Backend: Send + Sync {
 }
 
 pub struct Keychain {
-    account: &'static str,
+    account: String,
+}
+
+pub struct Accounts {
+    pub vault: Keychain,
+    pub requests: Keychain,
 }
 
 impl Keychain {
-    pub const VAULT: Keychain = Keychain { account: "vault" };
-    pub const REQUESTS: Keychain = Keychain { account: "requests" };
+    pub fn from_env() -> Result<Accounts> {
+        let Some(name) = std::env::var_os("CAPSA_VAULT") else {
+            return Ok(Accounts { vault: Keychain { account: "vault".into() }, requests: Keychain { account: "requests".into() } });
+        };
+        let name = name.into_string().map_err(|_| anyhow::anyhow!("CAPSA_VAULT is not valid text"))?;
+        check_vault_name(&name)?;
+        Ok(Accounts { requests: Keychain { account: format!("{name}-requests") }, vault: Keychain { account: name } })
+    }
+}
+
+fn check_vault_name(name: &str) -> Result<()> {
+    ensure!(!name.is_empty() && name.len() <= MAX_VAULT_NAME, "CAPSA_VAULT is 1 to {MAX_VAULT_NAME} characters");
+    ensure!(name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "CAPSA_VAULT is lower case letters, digits and '-'");
+    ensure!(name != "vault" && name != "requests" && !name.ends_with("-requests"), "CAPSA_VAULT names a vault other than Capsa's own");
+    Ok(())
 }
 
 impl Backend for Keychain {
     fn load(&self) -> Result<Option<String>> {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, self.account)?;
+        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &self.account)?;
         match entry.get_password() {
             Ok(json) => Ok(Some(json)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -324,7 +343,7 @@ impl Backend for Keychain {
     }
 
     fn save(&self, json: &str) -> Result<()> {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, self.account)?;
+        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &self.account)?;
         entry.set_password(json).with_context(|| format!("saving Capsa's {} in the Keychain", self.account))
     }
 }
@@ -366,6 +385,19 @@ pub fn save(backend: &dyn Backend, vault: &Vault) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vault_name_is_plain_and_not_capsas_own() {
+        assert!(check_vault_name("demo").is_ok());
+        assert!(check_vault_name("demo-2").is_ok());
+        assert!(check_vault_name("").is_err());
+        assert!(check_vault_name("Demo").is_err());
+        assert!(check_vault_name("a/b").is_err());
+        assert!(check_vault_name(&"a".repeat(31)).is_err());
+        assert!(check_vault_name("vault").is_err());
+        assert!(check_vault_name("requests").is_err());
+        assert!(check_vault_name("demo-requests").is_err());
+    }
 
     pub fn key(name: &str) -> Key {
         Key {
